@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { enforceAiQuota } from "./rate-limit.server";
 
 const Input = z.object({
   text: z.string().min(1).max(4000),
@@ -10,6 +11,7 @@ export const speakSummary = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const key = process.env.LOVABLE_API_KEY;
     if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    await enforceAiQuota("tts");
 
     const res = await fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
       method: "POST",

@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { generateObject, generateText, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
 import { createLovableAiGatewayProvider } from "./ai-gateway.server";
+import { enforceAiQuota } from "./rate-limit.server";
 import { normalizeAnswer, tryParseFallback } from "./answer-normalize";
 
 const Input = z.object({
@@ -56,6 +57,7 @@ export const askDoubt = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const key = process.env.LOVABLE_API_KEY;
     if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    await enforceAiQuota("ask");
 
     const gateway = createLovableAiGatewayProvider(key);
     const system = `You are Pratikriya, a warm and encouraging personal AI tutor for students of all ages.
@@ -137,6 +139,7 @@ export const deepenAnswer = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const key = process.env.LOVABLE_API_KEY;
     if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    await enforceAiQuota("deepen");
     const gateway = createLovableAiGatewayProvider(key);
     const system = `You are Pratikriya, a warm AI tutor. The student already received an answer but wants a deeper, more detailed follow-up on a specific part.
 
