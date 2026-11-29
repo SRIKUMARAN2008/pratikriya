@@ -1,0 +1,12 @@
+# Keep LF line endings everywhere (Prettier expects them), even on Windows
+# checkouts with core.autocrlf=true.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
