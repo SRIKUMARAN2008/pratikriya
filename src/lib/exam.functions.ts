@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { generateObject, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
-import { createLovableAiGatewayProvider } from "./ai-gateway.server";
+import { getAiModel } from "./ai-gateway.server";
+import { enforceAiQuota } from "./rate-limit.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 const DIFFICULTIES = ["easy", "medium", "hard", "mixed"] as const;
@@ -109,13 +110,11 @@ export const generateExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => GenerateInput.parse(d))
   .handler(async ({ data, context }) => {
-    const key = process.env.LOVABLE_API_KEY;
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
+    await enforceAiQuota("exam");
     if (!data.fileDataUrl && !data.sourceText) {
       throw new Error("Provide a document or pasted source text.");
     }
-
-    const gateway = createLovableAiGatewayProvider(key);
 
     const focus = data.focusTopics.length
       ? `\nFocus especially on these topics if present: ${data.focusTopics.join(", ")}.`
@@ -146,7 +145,7 @@ Strict rules:
     let generated: z.infer<typeof GenerateSchema>;
     try {
       const { object } = await generateObject({
-        model: gateway("google/gemini-3-flash-preview"),
+        model,
         system,
         messages: [{ role: "user", content: parts }],
         schema: GenerateSchema,
@@ -245,8 +244,8 @@ export const evaluateExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => EvaluateInput.parse(d))
   .handler(async ({ data, context }) => {
-    const key = process.env.LOVABLE_API_KEY;
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
+    await enforceAiQuota("examGrade");
     if (!data.answerText && !data.answerFileDataUrl) {
       throw new Error("Upload your answers as text, image, or PDF.");
     }
@@ -257,8 +256,6 @@ export const evaluateExam = createServerFn({ method: "POST" })
       .eq("id", data.examId)
       .single();
     if (examErr || !examRow) throw new Error(examErr?.message ?? "Exam not found");
-
-    const gateway = createLovableAiGatewayProvider(key);
     const questions = examRow.questions as ExamQuestion[];
     const answerKey = examRow.answer_key as z.infer<typeof AnswerKeyItemSchema>[];
     const totalMarks = questions.reduce((s, q) => s + (q.marks || 0), 0) || questions.length;
@@ -304,7 +301,7 @@ Return a strict grading JSON matching the schema.`;
     let evaluation: ExamEvaluation;
     try {
       const { object } = await generateObject({
-        model: gateway("google/gemini-3-flash-preview"),
+        model,
         system,
         messages: [{ role: "user", content: parts }],
         schema: EvaluationSchema,

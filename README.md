@@ -174,13 +174,23 @@ npm install
 cp .env.example .env
 ```
 
-Fill in `.env`:
+Fill in `.env` (`.env.example` explains every value):
 
 ```ini
 VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_ANON_KEY=your-anon-key
-LOVABLE_API_KEY=your-ai-gateway-key
+VITE_SUPABASE_PUBLISHABLE_KEY=your-publishable-key
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key   # server only, for AI rate limits
+
+# AI — set ONE of these
+LOVABLE_API_KEY=        # Lovable AI Gateway (used by the hosted app)
+GEMINI_API_KEY=         # free key from https://aistudio.google.com/apikey
+OPENAI_API_KEY=
+# AI_API_KEY + AI_BASE_URL for any other OpenAI-compatible server
 ```
+
+Without Supabase the app still runs: guests can ask questions, and sign-in explains
+what's missing. Without an AI key, AI features show a setup message. When no server
+voice is available, "Listen" uses the browser's built-in speech.
 
 ```bash
 npm run dev            # dev server with SSR + HMR

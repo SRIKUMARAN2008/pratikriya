@@ -1,10 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { generateObject, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
-import { createLovableAiGatewayProvider } from "./ai-gateway.server";
+import { getAiModel } from "./ai-gateway.server";
+import { enforceAiQuota } from "./rate-limit.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-
-const MODEL = "google/gemini-3-flash-preview";
 
 /* ---------------- personalities ---------------- */
 
@@ -210,8 +209,8 @@ export const startTeachSession = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => StartInput.parse(d))
   .handler(async ({ data, context }): Promise<{ session: TeachSession; opening: TeachMessage }> => {
-    const key = process.env["LOVABLE_API_KEY"];
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
+    await enforceAiQuota("teach");
 
     // memory of the previous session on the same subject
     const { data: prev } = await context.supabase
@@ -238,13 +237,12 @@ export const startTeachSession = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
 
     const persona = PERSONALITIES[data.personality];
-    const gateway = createLovableAiGatewayProvider(key);
     let opening = `Hi! I'm your student today. I know almost nothing about ${
       data.chapter || data.subject
     } — could you start from the very beginning?`;
     try {
       const { object } = await generateObject({
-        model: gateway(MODEL),
+        model,
         schema: z.object({ greeting: z.string() }),
         system: `${persona.prompt}\nYou are an AI student in Pratikriya's Reverse Teacher Mode. You speak like a sincere human student, never like an assistant. Two or three short sentences maximum.`,
         prompt: [
@@ -307,8 +305,8 @@ export const sendTeachTurn = createServerFn({ method: "POST" })
       data,
       context,
     }): Promise<{ session: TeachSession; teacher: TeachMessage | null; student: TeachMessage }> => {
-      const key = process.env["LOVABLE_API_KEY"];
-      if (!key) throw new Error("Missing LOVABLE_API_KEY");
+      const model = getAiModel();
+      await enforceAiQuota("teach");
       if (!data.text.trim() && !data.imageDataUrl && data.request === "teach") {
         throw new Error("Say something to your student first.");
       }
@@ -406,7 +404,7 @@ Your notebook so far: ${JSON.stringify(notebook).slice(0, 4000)}`;
       let turn: TeachTurn;
       try {
         const { object } = await generateObject({
-          model: createLovableAiGatewayProvider(key)(MODEL),
+          model,
           system,
           schema: TurnSchema,
           messages: [{ role: "user", content: parts }],
@@ -482,8 +480,8 @@ export const endTeachSession = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }): Promise<TeachSession> => {
-    const key = process.env["LOVABLE_API_KEY"];
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
+    await enforceAiQuota("teach");
 
     const { data: session, error } = await context.supabase
       .from("teach_sessions")
@@ -507,7 +505,7 @@ export const endTeachSession = createServerFn({ method: "POST" })
     let report: TeachReport;
     try {
       const { object } = await generateObject({
-        model: createLovableAiGatewayProvider(key)(MODEL),
+        model,
         schema: ReportSchema,
         system: `You are Pratikriya's teaching coach. You just watched a student (the human) teach an AI student ${session.subject}${
           session.chapter ? ` — ${session.chapter}` : ""

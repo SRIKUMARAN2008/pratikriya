@@ -5,7 +5,31 @@
 //     error logger plugins, and sandbox detection (port/host/strictPort).
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { loadEnv } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+
+// Outside Lovable (local dev, Docker builds) nothing injects server secrets, and Vite
+// only exposes VITE_* values to the browser. Load .env / .env.local into process.env
+// so server functions can read SUPABASE_* and the AI keys. Never overrides values that
+// are already set, so hosted environments are unaffected.
+{
+  const mode = process.env.NODE_ENV === "production" ? "production" : "development";
+  const fileEnv = loadEnv(mode, process.cwd(), "");
+  for (const [k, v] of Object.entries(fileEnv)) {
+    if (process.env[k] === undefined && v !== "") process.env[k] = v;
+  }
+  const alias = (target: string, ...sources: string[]) => {
+    if (process.env[target]) return;
+    const found = sources.map((s) => process.env[s]).find(Boolean);
+    if (found) process.env[target] = found;
+  };
+  // Older docs used the "anon key" name for the same public key.
+  alias("VITE_SUPABASE_PUBLISHABLE_KEY", "VITE_SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY");
+  alias("VITE_SUPABASE_URL", "SUPABASE_URL");
+  // Server-side code reads the un-prefixed names.
+  alias("SUPABASE_URL", "VITE_SUPABASE_URL");
+  alias("SUPABASE_PUBLISHABLE_KEY", "VITE_SUPABASE_PUBLISHABLE_KEY");
+}
 
 export default defineConfig({
   tanstackStart: {
