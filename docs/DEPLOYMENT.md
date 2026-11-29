@@ -118,7 +118,9 @@ pm2 startup
 pm2 save
 ```
 
-Setup Nginx reverse proxy and SSL with Let's Encrypt.
+Setup Nginx reverse proxy and SSL with Let's Encrypt. Have Nginx overwrite
+`X-Forwarded-For` (`proxy_set_header X-Forwarded-For $remote_addr;`) and set
+`TRUST_PROXY=true` so guest rate limits count real client IPs.
 
 ---
 

@@ -1,4 +1,4 @@
-import { getRequest } from "@tanstack/react-start/server";
+import { getRequest, getRequestIP } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 // Hourly limits for every AI call. Ask/Deepen/Listen are open to guests; the
@@ -36,13 +36,19 @@ async function getSignedInUserId(request: Request): Promise<string | null> {
   return data.claims.sub;
 }
 
-function getClientIp(request: Request): string {
-  return (
-    request.headers.get("cf-connecting-ip") ??
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    request.headers.get("x-real-ip") ??
-    "unknown"
-  );
+/**
+ * The caller's address as the runtime sees it: Cloudflare's own
+ * cf-connecting-ip on Workers (which clients cannot override) and the socket
+ * address on Node. Client-sent headers such as X-Forwarded-For are ignored
+ * unless TRUST_PROXY=true, because anyone can set them to dodge the guest limit.
+ * Turn it on only behind a reverse proxy that overwrites that header.
+ */
+function getClientIp(): string {
+  try {
+    return getRequestIP({ xForwardedFor: process.env.TRUST_PROXY === "true" }) ?? "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 /**
@@ -61,7 +67,7 @@ export async function enforceAiQuota(feature: AiFeature): Promise<void> {
     isGuest = !userId;
     const identity = userId
       ? `user:${userId}`
-      : `ip:${await sha256Hex(request ? getClientIp(request) : "unknown")}`;
+      : `ip:${await sha256Hex(request ? getClientIp() : "unknown")}`;
     const limit = isGuest ? AI_LIMITS[feature].guest : AI_LIMITS[feature].user;
 
     const { data, error } = await supabaseAdmin.rpc("consume_ai_quota", {

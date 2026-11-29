@@ -4,10 +4,17 @@ const mocks = vi.hoisted(() => ({
   request: null as Request | null,
   rpc: vi.fn(),
   getClaims: vi.fn(),
+  // The address the runtime itself reports (socket on Node, cf-connecting-ip on Workers).
+  runtimeIp: "203.0.113.7" as string | undefined,
 }));
 
+// Mirrors h3's getRequestIP: X-Forwarded-For is read only when asked for.
 vi.mock("@tanstack/react-start/server", () => ({
   getRequest: () => mocks.request,
+  getRequestIP: (opts?: { xForwardedFor?: boolean }) => {
+    const xff = mocks.request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+    return (opts?.xForwardedFor && xff) || mocks.runtimeIp;
+  },
 }));
 
 vi.mock("@/integrations/supabase/client.server", () => ({
@@ -26,7 +33,31 @@ function makeRequest(headers: Record<string, string> = {}) {
 beforeEach(() => {
   mocks.rpc.mockReset();
   mocks.getClaims.mockReset();
-  mocks.request = makeRequest({ "cf-connecting-ip": "203.0.113.7" });
+  mocks.request = makeRequest();
+  mocks.runtimeIp = "203.0.113.7";
+  vi.unstubAllEnvs();
+});
+
+async function guestKeyFor(headers: Record<string, string>): Promise<string> {
+  mocks.request = makeRequest(headers);
+  mocks.rpc.mockResolvedValue({ data: true, error: null });
+  await enforceAiQuota("ask");
+  return mocks.rpc.mock.calls.at(-1)![1].p_key;
+}
+
+describe("guest identity", () => {
+  test("ignores a spoofed X-Forwarded-For by default", async () => {
+    const plain = await guestKeyFor({});
+    const spoofed = await guestKeyFor({ "x-forwarded-for": "198.51.100.1" });
+    expect(spoofed).toBe(plain);
+  });
+
+  test("uses X-Forwarded-For when TRUST_PROXY=true", async () => {
+    vi.stubEnv("TRUST_PROXY", "true");
+    const a = await guestKeyFor({ "x-forwarded-for": "198.51.100.1" });
+    const b = await guestKeyFor({ "x-forwarded-for": "198.51.100.2, 10.0.0.1" });
+    expect(a).not.toBe(b);
+  });
 });
 
 describe("enforceAiQuota", () => {
