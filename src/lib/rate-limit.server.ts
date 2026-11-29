@@ -1,12 +1,19 @@
 import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
-// Hourly limits for the AI calls that guests can use without signing in.
+// Hourly limits for every AI call. Ask/Deepen/Listen are open to guests; the
+// other tools require sign-in, so only their `user` limit is ever reached.
 // Guests are counted per IP address (stored only as a hash); signed-in users per account.
 export const AI_LIMITS = {
   ask: { guest: 10, user: 60 },
   deepen: { guest: 10, user: 60 },
   tts: { guest: 10, user: 60 },
+  notes: { guest: 0, user: 15 },
+  notesChat: { guest: 0, user: 60 },
+  exam: { guest: 0, user: 20 },
+  examGrade: { guest: 0, user: 30 },
+  detective: { guest: 0, user: 40 },
+  teach: { guest: 0, user: 150 },
 } as const;
 
 export type AiFeature = keyof typeof AI_LIMITS;

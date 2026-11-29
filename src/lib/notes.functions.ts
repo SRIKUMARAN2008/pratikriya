@@ -1,10 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { generateObject, generateText, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
-import { createLovableAiGatewayProvider } from "./ai-gateway.server";
+import { getAiModel } from "./ai-gateway.server";
+import { enforceAiQuota } from "./rate-limit.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-
-const MODEL = "google/gemini-3-flash-preview";
 
 /* ---------------- schema ---------------- */
 
@@ -135,6 +134,8 @@ const AnalyzeInput = z.object({
     .max(5)
     .default([]),
   pastedText: z.string().max(120_000).optional(),
+  /** Names of files the browser already converted to text (e.g. .docx, .pptx). */
+  textSourceNames: z.array(z.string().max(200)).max(5).optional().default([]),
   subjectHint: z.string().max(80).optional(),
   depth: z.enum(["beginner", "intermediate", "advanced"]).default("intermediate"),
   mcqCount: z.number().int().min(5).max(50).default(15),
@@ -144,12 +145,11 @@ export const analyzeNotes = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => AnalyzeInput.parse(d))
   .handler(async ({ data, context }): Promise<SavedNote> => {
-    const key = process.env["LOVABLE_API_KEY"];
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
+    await enforceAiQuota("notes");
     if (!data.files.length && !data.pastedText?.trim()) {
       throw new Error("Upload at least one file or paste your notes.");
     }
-    const gateway = createLovableAiGatewayProvider(key);
 
     const system = `You are Pratikriya Notes Intelligence, an expert study-material analyst.
 
@@ -182,6 +182,9 @@ Rules:
           data.files.length
             ? `Attached study material: ${data.files.map((f) => f.name).join(", ")}`
             : "",
+          data.textSourceNames.length
+            ? `Text extracted from: ${data.textSourceNames.join(", ")}`
+            : "",
           data.pastedText?.trim() ? `Pasted notes:\n\n${data.pastedText.trim()}` : "",
           "Analyse everything above and return the complete learning pack JSON.",
         ]
@@ -194,7 +197,7 @@ Rules:
     let pack: NotesPack;
     try {
       const { object } = await generateObject({
-        model: gateway(MODEL),
+        model,
         system,
         messages: [{ role: "user", content: parts }],
         schema: PackSchema,
@@ -213,11 +216,12 @@ Rules:
     pack.mindmap = (pack.mindmap || "").replace(/```[a-z]*\n?/gi, "").trim();
     pack.mcqs = pack.mcqs
       .filter((m) => m.options?.length >= 2)
-      .map((m) => ({
-        ...m,
-        options: m.options.slice(0, 4),
-        answerIndex: Math.max(0, Math.min(m.options.length - 1, m.answerIndex ?? 0)),
-      }));
+      .map((m) => {
+        const idx = Math.max(0, Math.min(m.options.length - 1, Math.round(m.answerIndex ?? 0)));
+        // Keep at most 4 options without ever dropping the correct one.
+        if (idx < 4) return { ...m, options: m.options.slice(0, 4), answerIndex: idx };
+        return { ...m, options: [...m.options.slice(0, 3), m.options[idx]], answerIndex: 3 };
+      });
     pack.topics = pack.topics.map((t) => ({
       ...t,
       importance: Math.max(1, Math.min(5, Math.round(t.importance || 3))),
@@ -238,10 +242,8 @@ Rules:
         subject: (pack.subject || data.subjectHint || "General").slice(0, 80),
         chapter: (pack.chapter || "").slice(0, 120),
         source_name:
-          data.files
-            .map((f) => f.name)
-            .join(", ")
-            .slice(0, 300) || null,
+          [...data.files.map((f) => f.name), ...data.textSourceNames].join(", ").slice(0, 300) ||
+          null,
         source_type: sourceType,
         extracted_text: (data.pastedText ?? "").slice(0, 100_000),
         pack,
@@ -353,8 +355,8 @@ export const askMyNotes = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => AskInput.parse(d))
   .handler(async ({ data, context }): Promise<{ answer: string }> => {
-    const key = process.env["LOVABLE_API_KEY"];
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
+    await enforceAiQuota("notesChat");
 
     const { data: note, error } = await context.supabase
       .from("study_notes")
@@ -391,13 +393,9 @@ ${
 Cite the section heading or page reference from the notes when possible. Use markdown: short paragraphs, bullets, numbered steps for derivations or numericals.`;
 
     const { text } = await generateText({
-      model: gatewayModel(key),
+      model,
       system,
       prompt: `Student's notes (JSON):\n${contextText}\n\nStudent asks: ${data.question}`,
     });
     return { answer: text };
   });
-
-function gatewayModel(key: string) {
-  return createLovableAiGatewayProvider(key)(MODEL);
-}

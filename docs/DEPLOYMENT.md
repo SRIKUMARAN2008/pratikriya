@@ -69,18 +69,23 @@ docker compose up --build
 # Or manually:
 docker build \
   --build-arg VITE_SUPABASE_URL=$VITE_SUPABASE_URL \
-  --build-arg VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY \
+  --build-arg VITE_SUPABASE_PUBLISHABLE_KEY=$VITE_SUPABASE_PUBLISHABLE_KEY \
   --build-arg VITE_SUPABASE_PROJECT_ID=$VITE_SUPABASE_PROJECT_ID \
   -t pratikriya:local .
 
 docker run --rm -p 3000:3000 \
-  -e LOVABLE_API_KEY=$LOVABLE_API_KEY \
+  -e SUPABASE_URL=$VITE_SUPABASE_URL \
+  -e SUPABASE_PUBLISHABLE_KEY=$VITE_SUPABASE_PUBLISHABLE_KEY \
+  -e SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY \
+  -e GEMINI_API_KEY=$GEMINI_API_KEY \
   pratikriya:local
 ```
 
 The image runs the Nitro production server on port 3000 as a non-root user.
 `VITE_*` values must be provided as **build args** (Vite inlines them at
-build time); `LOVABLE_API_KEY` is a runtime env var.
+build time); server secrets and the AI key are runtime env vars. The image
+builds with `NITRO_PRESET=node-server` so it runs on plain Node (the default
+build targets Cloudflare Workers for Lovable hosting).
 
 > Docker is a self-hosting convenience. The canonical production deployment
 > is Vercel / Lovable + hosted Supabase — see the sections above.
@@ -122,11 +127,27 @@ Setup Nginx reverse proxy and SSL with Let's Encrypt.
 Required for deployment:
 
 ```ini
+# Browser (inlined at build time)
 VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_ANON_KEY=your-anon-key
+VITE_SUPABASE_PUBLISHABLE_KEY=your-publishable-key   # legacy name VITE_SUPABASE_ANON_KEY also accepted
 VITE_SUPABASE_PROJECT_ID=your-project-id
-LOVABLE_API_KEY=your-api-key
+
+# Server (runtime)
+SUPABASE_URL=https://your-project.supabase.co        # defaults to VITE_SUPABASE_URL in dev
+SUPABASE_PUBLISHABLE_KEY=your-publishable-key        # defaults to the VITE_ value in dev
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key      # AI rate limiting
+
+# AI backend — set one
+LOVABLE_API_KEY=      # Lovable AI Gateway
+GEMINI_API_KEY=       # Google AI Studio (OpenAI-compatible endpoint)
+OPENAI_API_KEY=       # OpenAI (also enables server-side text-to-speech)
+AI_API_KEY=           # any OpenAI-compatible server, together with AI_BASE_URL
+AI_BASE_URL=
+AI_MODEL=             # optional model override
 ```
+
+In local dev, `vite.config.ts` loads `.env` / `.env.local` into the server
+process, so one `.env` file covers both browser and server values.
 
 ### Get These Values
 

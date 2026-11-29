@@ -15,6 +15,7 @@ import { reportLovableError } from "../lib/lovable-error-reporting";
 import { supabase } from "@/integrations/supabase/client";
 import { Toaster } from "sonner";
 import { registerPWA } from "@/lib/pwa-register";
+import { isSupabaseConfigured } from "@/lib/supabase-env";
 
 function NotFoundComponent() {
   return (
@@ -189,6 +190,7 @@ function RootComponent() {
 
   useEffect(() => {
     registerPWA();
+    if (!isSupabaseConfigured) return;
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
       router.invalidate();

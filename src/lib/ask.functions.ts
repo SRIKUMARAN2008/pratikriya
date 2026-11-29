@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { generateObject, generateText, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
-import { createLovableAiGatewayProvider } from "./ai-gateway.server";
+import { getAiModel } from "./ai-gateway.server";
 import { enforceAiQuota } from "./rate-limit.server";
 import { normalizeAnswer, tryParseFallback } from "./answer-normalize";
 
@@ -55,11 +55,8 @@ export type DoubtAnswer = z.infer<typeof ResponseSchema>;
 export const askDoubt = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => Input.parse(data))
   .handler(async ({ data }) => {
-    const key = process.env.LOVABLE_API_KEY;
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
     await enforceAiQuota("ask");
-
-    const gateway = createLovableAiGatewayProvider(key);
     const system = `You are Pratikriya, a warm and encouraging personal AI tutor for students of all ages.
 Give clear, personalized feedback on academic doubts.
 
@@ -102,7 +99,7 @@ Structure rules (strict):
 
     try {
       const { object } = await generateObject({
-        model: gateway("google/gemini-3-flash-preview"),
+        model,
         system,
         ...(messages ? { messages } : { prompt: promptText }),
         schema: ResponseSchema,
@@ -137,10 +134,8 @@ const DeepenInput = z.object({
 export const deepenAnswer = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => DeepenInput.parse(data))
   .handler(async ({ data }) => {
-    const key = process.env.LOVABLE_API_KEY;
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
+    const model = getAiModel();
     await enforceAiQuota("deepen");
-    const gateway = createLovableAiGatewayProvider(key);
     const system = `You are Pratikriya, a warm AI tutor. The student already received an answer but wants a deeper, more detailed follow-up on a specific part.
 
 Rules:
@@ -162,7 +157,7 @@ ${data.clarification}
 
 Write the deeper follow-up in markdown.`;
     const { text } = await generateText({
-      model: gateway("google/gemini-3-flash-preview"),
+      model,
       system,
       prompt,
     });
