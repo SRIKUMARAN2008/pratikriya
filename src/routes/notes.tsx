@@ -51,9 +51,9 @@ export const Route = createFileRoute("/notes")({
           "Turn any study material into notes, flashcards, MCQs, mind maps and a 7-day revision plan.",
       },
       { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://clarityaii.lovable.app/notes" },
+      { property: "og:url", content: "https://pratikriya.lovable.app/notes" },
     ],
-    links: [{ rel: "canonical", href: "https://clarityaii.lovable.app/notes" }],
+    links: [{ rel: "canonical", href: "https://pratikriya.lovable.app/notes" }],
   }),
 });
 

@@ -25,10 +25,10 @@ export const Route = createFileRoute("/auth")({
           "Sign in to Pratikriya to save your questions, track history, and get personalized AI tutoring.",
       },
       { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://clarityaii.lovable.app/auth" },
+      { property: "og:url", content: "https://pratikriya.lovable.app/auth" },
       { name: "robots", content: "noindex" },
     ],
-    links: [{ rel: "canonical", href: "https://clarityaii.lovable.app/auth" }],
+    links: [{ rel: "canonical", href: "https://pratikriya.lovable.app/auth" }],
   }),
   component: AuthPage,
 });
@@ -123,11 +123,34 @@ function AuthPage() {
   const handleGoogle = async () => {
     setGoogleLoading(true);
     try {
-      const result = await lovable.auth.signInWithOAuth("google", {
-        redirect_uri: window.location.origin,
-      });
-      if (result.error) {
-        toast.error(result.error.message ?? "Google sign-in failed");
+      // Lovable's OAuth broker only works on Lovable-hosted domains. Everywhere
+      // else (local dev, Docker, another host) go straight to Supabase, which
+      // needs the Google provider enabled in the Supabase dashboard.
+      const onLovable = /(^|\.)(lovable\.app|lovableproject\.com)$/.test(window.location.hostname);
+      if (onLovable) {
+        const result = await lovable.auth.signInWithOAuth("google", {
+          redirect_uri: window.location.origin,
+        });
+        if (result.error) {
+          toast.error(result.error.message ?? "Google sign-in failed");
+        }
+      } else {
+        // Supabase only reports a disabled provider after redirecting to a raw
+        // JSON error page, so ask its public settings endpoint first.
+        const settings = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/auth/v1/settings`, {
+          headers: { apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (settings && !settings.external?.google) {
+          toast.error("Google sign-in isn't enabled on this server yet. Use email for now.");
+          return;
+        }
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: "google",
+          options: { redirectTo: `${window.location.origin}/auth` },
+        });
+        if (error) toast.error(error.message);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Google sign-in failed");

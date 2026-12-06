@@ -145,17 +145,17 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             {
               "@type": "Organization",
               name: "Pratikriya",
-              url: "https://clarityaii.lovable.app",
+              url: "https://pratikriya.lovable.app",
               description:
                 "Pratikriya is an AI tutor that gives students instant, personalized feedback on academic questions.",
             },
             {
               "@type": "WebSite",
               name: "Pratikriya",
-              url: "https://clarityaii.lovable.app",
+              url: "https://pratikriya.lovable.app",
               potentialAction: {
                 "@type": "SearchAction",
-                target: "https://clarityaii.lovable.app/?q={search_term_string}",
+                target: "https://pratikriya.lovable.app/?q={search_term_string}",
                 "query-input": "required name=search_term_string",
               },
             },

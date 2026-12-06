@@ -3,4 +3,4 @@ Allow: /
 
 Disallow: /auth
 
-Sitemap: https://clarityaii.lovable.app/sitemap.xml
+Sitemap: https://pratikriya.lovable.app/sitemap.xml
