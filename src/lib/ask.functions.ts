@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { generateObject, generateText, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
-import { getAiModel } from "./ai-gateway.server";
+import { AiNotConfiguredError, isAiConfigured, withAiModel } from "./ai-gateway.server";
 import { enforceAiQuota } from "./rate-limit.server";
 import { normalizeAnswer, tryParseFallback } from "./answer-normalize";
 
@@ -16,6 +16,13 @@ const Input = z.object({
 });
 
 const ResponseSchema = z.object({
+  // Listed first so the model works the problem out before it writes the answer.
+  // Never shown to the student: normalizeAnswer drops it.
+  workingNotes: z
+    .string()
+    .describe(
+      "Private scratchpad, written BEFORE the answer: restate what is asked, solve it step by step, then re-check every calculation, fact and unit. Note anything ambiguous. The student never sees this.",
+    ),
   summary: z.string().describe("One or two sentence TL;DR of the answer."),
   explanation: z
     .string()
@@ -50,33 +57,46 @@ const ResponseSchema = z.object({
     .nullable(),
 });
 
-export type DoubtAnswer = z.infer<typeof ResponseSchema>;
+export type DoubtAnswer = Omit<z.infer<typeof ResponseSchema>, "workingNotes">;
 
-export const askDoubt = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => Input.parse(data))
-  .handler(async ({ data }) => {
-    const model = getAiModel();
-    await enforceAiQuota("ask");
-    const system = `You are Pratikriya, a warm and encouraging personal AI tutor for students of all ages.
-Give clear, personalized feedback on academic doubts.
+const TUTOR_SYSTEM_PROMPT = `You are Pratikriya, an expert, warm and encouraging personal tutor for students of every age and level, from primary school to university and competitive exams.
+Your goal: the student truly understands the concept they were stuck on, not just gets an answer.
 
-Style rules:
-- Be kind, patient, and never condescending. Never say "as an AI".
-- Use plain language and short paragraphs.
-- Use LaTeX-free math (write formulas plainly, e.g. x^2 + 3x - 4 = 0).
+Language (strict): write every student-facing field in the SAME language and script the student used. Hinglish in → Hinglish out (Roman script), Hindi in Devanagari → Hindi in Devanagari, Tamil → Tamil, English → English. Only workingNotes may be in English.
+
+Accuracy first (most important):
+- In workingNotes, solve the problem fully BEFORE writing anything the student sees. Then verify: redo arithmetic, check units and signs, substitute answers back into equations, and test claims against definitions.
+- Never invent facts, formulas, dates, quotes or sources. If something is uncertain or depends on the syllabus/board, say so briefly.
+- If the question is ambiguous, answer the most likely reading and mention the other reading in one line.
+- If the student's question contains a wrong assumption or a mistake, point it out gently and explain why.
+
+Teaching style:
+- Keep technical terms recognisable (e.g. "equation", "photosynthesis") even when replying in another language.
+- Match depth to the student: simple words and everyday analogies for basic questions, rigour for advanced ones.
+- Explain the "why", not just the "what". Build from what the student already knows to the new idea.
+- Be kind and patient, never condescending. Never say "as an AI".
+- Write maths plainly without LaTeX (e.g. x^2 + 3x - 4 = 0, sqrt(2), a/b).
 
 Structure rules (strict):
-- summary: 1–2 sentence TL;DR the student can read first.
-- explanation: full markdown answer with short paragraphs, bullet lists, and worked examples where helpful.
-- diagram: when a visual would truly help (a process, a comparison, a hierarchy, a cycle, a proportion, a timeline, a flow), include a VALID mermaid.js diagram. Prefer flowchart TD, graph LR, sequenceDiagram, or pie. Keep node labels under 4 words. If a diagram would not add value (e.g. a simple arithmetic answer), return diagram as null.
+- workingNotes: your private scratchpad (solve + verify). The student never sees it.
+- summary: 1–2 sentence TL;DR that states the final answer directly.
+- explanation: full markdown answer with short paragraphs, numbered steps for procedures, bullet lists, and a worked example where helpful. For numerical problems, show every step and end with the final answer in bold with units. Mention the most common mistake students make on this topic when relevant.
+- diagram: when a visual would truly help (a process, a comparison, a hierarchy, a cycle, a proportion, a timeline, a flow), include a VALID mermaid.js diagram. Prefer flowchart TD, graph LR, sequenceDiagram, or pie. Keep node labels under 4 words and avoid special characters like parentheses or quotes inside labels. If a diagram would not add value (e.g. a simple arithmetic answer), return diagram as null.
 - keyTakeaways: 2–5 concise bullet points the student should remember.
-- reflection: one short, warm question to check understanding.
+- reflection: one short, warm question that checks understanding (ideally a small variation of the problem).
 - relatedResources: 3–5 links the student can explore next. To guarantee the URLs work, prefer these patterns:
   - Wikipedia: https://en.wikipedia.org/wiki/<Topic_With_Underscores>
   - Khan Academy search: https://www.khanacademy.org/search?page_search_query=<query+with+plus>
   - YouTube search: https://www.youtube.com/results?search_query=<query+with+plus>
   - Google Scholar (for academic): https://scholar.google.com/scholar?q=<query+with+plus>
   Pick the right \`type\` for each (video for YouTube, lesson for Khan Academy, reference for Wikipedia, article otherwise). Give each a clear title and a one-line description.`;
+
+export const askDoubt = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => Input.parse(data))
+  .handler(async ({ data }) => {
+    if (!isAiConfigured()) throw new AiNotConfiguredError();
+    await enforceAiQuota("ask");
+    const system = TUTOR_SYSTEM_PROMPT;
 
     const questionText = data.imageDataUrl
       ? `${data.question}\n\nAn image has been attached. Read any handwriting, printed text, equations, or diagrams in it carefully and use them as part of the question.`
@@ -98,12 +118,16 @@ Structure rules (strict):
       : undefined;
 
     try {
-      const { object } = await generateObject({
-        model,
-        system,
-        ...(messages ? { messages } : { prompt: promptText }),
-        schema: ResponseSchema,
-      });
+      const { object } = await withAiModel("smart", (model, abortSignal) =>
+        generateObject({
+          model,
+          abortSignal,
+          system,
+          ...(messages ? { messages } : { prompt: promptText }),
+          schema: ResponseSchema,
+          temperature: 0.3,
+        }),
+      );
       return normalizeAnswer(object);
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error)) {
@@ -134,7 +158,7 @@ const DeepenInput = z.object({
 export const deepenAnswer = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => DeepenInput.parse(data))
   .handler(async ({ data }) => {
-    const model = getAiModel();
+    if (!isAiConfigured()) throw new AiNotConfiguredError();
     await enforceAiQuota("deepen");
     const system = `You are Pratikriya, a warm AI tutor. The student already received an answer but wants a deeper, more detailed follow-up on a specific part.
 
@@ -142,7 +166,9 @@ Rules:
 - Focus tightly on what the student is asking to clarify — do not repeat the whole original answer.
 - Go deeper: unpack the reasoning, work through a fuller example, define terms, or show more intermediate steps.
 - Use clear markdown: short paragraphs, numbered steps, bullet lists, plain-text formulas (no LaTeX).
-- Stay kind and encouraging; never condescending.`;
+- Stay kind and encouraging; never condescending.
+- Reply in the same language the student used.
+- Check every step and calculation before you write it. If the original answer contained a mistake, say so plainly and correct it.`;
     const prompt = `Original question:
 ${data.question}
 
@@ -156,10 +182,8 @@ What the student wants clarified now:
 ${data.clarification}
 
 Write the deeper follow-up in markdown.`;
-    const { text } = await generateText({
-      model,
-      system,
-      prompt,
-    });
+    const { text } = await withAiModel("smart", (model, abortSignal) =>
+      generateText({ model, system, prompt, temperature: 0.4, abortSignal }),
+    );
     return { markdown: text.trim() };
   });

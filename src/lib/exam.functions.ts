@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { generateObject, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
-import { getAiModel } from "./ai-gateway.server";
+import { AiNotConfiguredError, getAiModel, isAiConfigured, withAiModel } from "./ai-gateway.server";
 import { enforceAiQuota } from "./rate-limit.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
@@ -244,7 +244,7 @@ export const evaluateExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => EvaluateInput.parse(d))
   .handler(async ({ data, context }) => {
-    const model = getAiModel();
+    if (!isAiConfigured()) throw new AiNotConfiguredError();
     await enforceAiQuota("examGrade");
     if (!data.answerText && !data.answerFileDataUrl) {
       throw new Error("Upload your answers as text, image, or PDF.");
@@ -300,12 +300,16 @@ Return a strict grading JSON matching the schema.`;
 
     let evaluation: ExamEvaluation;
     try {
-      const { object } = await generateObject({
-        model,
-        system,
-        messages: [{ role: "user", content: parts }],
-        schema: EvaluationSchema,
-      });
+      const { object } = await withAiModel("smart", (model, abortSignal) =>
+        generateObject({
+          model,
+          abortSignal,
+          system,
+          messages: [{ role: "user", content: parts }],
+          schema: EvaluationSchema,
+          temperature: 0.2,
+        }),
+      );
       evaluation = object;
     } catch (err) {
       if (NoObjectGeneratedError.isInstance(err)) {

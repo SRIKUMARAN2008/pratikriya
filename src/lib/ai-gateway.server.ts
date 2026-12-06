@@ -1,4 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { APICallError } from "ai";
 
 /**
  * One place that decides which AI backend the app talks to.
@@ -13,6 +14,9 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
  *   AI_API_KEY + AI_BASE_URL            → any other OpenAI-compatible server (OpenRouter, Groq, Ollama…)
  *
  * AI_MODEL overrides the model name for whichever backend is picked.
+ * AI_MODEL_SMART (optional) is a stronger model for solving doubts and grading, tried
+ * first with a time limit (AI_SMART_TIMEOUT_MS, default 30s) and falling back to the
+ * default model.
  */
 
 const LOVABLE_BASE_URL = "https://ai.gateway.lovable.dev/v1";
@@ -113,17 +117,86 @@ export function isAiConfigured(): boolean {
   return resolveBackend() !== null;
 }
 
-/** The chat model every AI feature uses. Throws a friendly error when nothing is configured. */
-export function getAiModel() {
-  const backend = resolveBackend();
-  if (!backend) throw new AiNotConfiguredError();
-  const provider = createOpenAICompatible({
+function providerFor(backend: Backend) {
+  return createOpenAICompatible({
     name: backend.name,
     baseURL: backend.baseURL,
     headers: backend.headers,
     supportsStructuredOutputs: env("AI_STRUCTURED_OUTPUTS") !== "false",
   });
-  return provider(backend.model);
+}
+
+/** The chat model every AI feature uses. Throws a friendly error when nothing is configured. */
+export function getAiModel() {
+  const backend = resolveBackend();
+  if (!backend) throw new AiNotConfiguredError();
+  return providerFor(backend)(backend.model);
+}
+
+/**
+ * The stronger model used where correctness matters most (solving doubts, grading).
+ * Opt-in through AI_MODEL_SMART: on free Gemini keys the bigger models are either
+ * quota-blocked or take 45s+ per answer, so they are not turned on by default.
+ */
+function smartModelName(): string | null {
+  return env("AI_MODEL_SMART") ?? null;
+}
+
+/** How long the smart model gets before the answer falls back to the default model. */
+function smartTimeoutMs(): number {
+  const n = Number(env("AI_SMART_TIMEOUT_MS"));
+  return Number.isFinite(n) && n > 0 ? n : 30_000;
+}
+
+/** Smart models the provider rejected (unknown model, no access), skipped for a while. */
+const unavailableSmartModels = new Map<string, number>();
+const UNAVAILABLE_TTL_MS = 10 * 60 * 1000;
+
+function shouldFallBack(
+  error: unknown,
+  timedOut: boolean,
+): { fallBack: boolean; markUnavailable: boolean } {
+  if (timedOut) return { fallBack: true, markUnavailable: false };
+  if (!APICallError.isInstance(error)) return { fallBack: false, markUnavailable: false };
+  const status = error.statusCode ?? 0;
+  // 400/403/404: the model name isn't valid or this key can't use it.
+  if (status === 400 || status === 403 || status === 404) {
+    return { fallBack: true, markUnavailable: true };
+  }
+  // Rate limited or overloaded: try the lighter model right away.
+  if (status === 429 || status >= 500) return { fallBack: true, markUnavailable: false };
+  return { fallBack: false, markUnavailable: false };
+}
+
+/**
+ * Runs `task` with the best model available for the tier. "smart" tries the stronger
+ * model first (when AI_MODEL_SMART is set) and falls back to the default one if the
+ * provider rejects it, is rate limited, or takes longer than AI_SMART_TIMEOUT_MS, so a
+ * wrong, slow or unavailable smart model never breaks the feature. Pass `abortSignal`
+ * on to the AI call so the time limit works.
+ */
+export async function withAiModel<T>(
+  tier: "fast" | "smart",
+  task: (model: ReturnType<typeof getAiModel>, abortSignal?: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const backend = resolveBackend();
+  if (!backend) throw new AiNotConfiguredError();
+  const provider = providerFor(backend);
+
+  const smart = tier === "smart" ? smartModelName() : null;
+  const skipUntil = smart ? unavailableSmartModels.get(smart) : undefined;
+  if (smart && smart !== backend.model && !(skipUntil && skipUntil > Date.now())) {
+    const signal = AbortSignal.timeout(smartTimeoutMs());
+    try {
+      return await task(provider(smart), signal);
+    } catch (error) {
+      const { fallBack, markUnavailable } = shouldFallBack(error, signal.aborted);
+      if (!fallBack) throw error;
+      if (markUnavailable) unavailableSmartModels.set(smart, Date.now() + UNAVAILABLE_TTL_MS);
+      console.warn(`[ai] smart model "${smart}" failed, falling back to "${backend.model}"`);
+    }
+  }
+  return task(provider(backend.model));
 }
 
 /** Speech endpoint for the "Listen" feature, or null when the backend can't speak. */
