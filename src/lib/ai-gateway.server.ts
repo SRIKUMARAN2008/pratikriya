@@ -68,7 +68,8 @@ function resolveBackend(): Backend | null {
       name: "gemini",
       baseURL: GEMINI_BASE_URL,
       apiKey: gemini,
-      model: modelOverride ?? "gemini-2.5-flash",
+      // gemini-2.5-flash is closed to new API keys; Google points to 3.5-flash-lite instead.
+      model: modelOverride ?? "gemini-3.5-flash-lite",
       headers: { Authorization: `Bearer ${gemini}` },
       speech: null,
     };
