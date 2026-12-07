@@ -91,7 +91,7 @@ function DetectivePage() {
     queryFn: () => fetchCases(),
     enabled: isAuthenticated,
   });
-  const cases = casesQuery.data ?? [];
+  const cases = useMemo(() => casesQuery.data ?? [], [casesQuery.data]);
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const activeCase = useMemo(() => cases.find((c) => c.id === activeId) ?? null, [cases, activeId]);

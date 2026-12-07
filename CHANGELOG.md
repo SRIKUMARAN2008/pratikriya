@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- AI diagrams were drawn at 100px wide because Mermaid's `width="100%"` was
+  read as a pixel size; they now use the SVG's real size.
+- AI-written flowcharts with parentheses or other symbols in node labels
+  failed to render; they are now repaired (`src/lib/mermaid-sanitize.ts`)
+  and retried, with a quieter fallback if they still can't be drawn.
+
 ### Added
+
+- Equations in tutor answers, follow-ups and notes render with KaTeX
+  (`src/components/markdown.tsx`); the tutor now writes maths in LaTeX.
 
 - CI pipeline (`.github/workflows/build.yml`) now runs lint, typecheck, tests
   with coverage, and production build on every push and PR.
