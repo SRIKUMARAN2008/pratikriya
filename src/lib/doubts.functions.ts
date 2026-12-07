@@ -38,7 +38,7 @@ export type SavedDoubt = {
 
 export const saveDoubt = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: unknown) => SaveInput.parse(data))
+  .validator((data: unknown) => SaveInput.parse(data))
   .handler(async ({ data, context }): Promise<SavedDoubt> => {
     const cleanTags = Array.from(
       new Set((data.tags ?? []).map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0)),
@@ -71,7 +71,7 @@ export const listDoubts = createServerFn({ method: "GET" })
 
 export const deleteDoubt = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("doubts").delete().eq("id", data.id);
     if (error) throw new Error(error.message);

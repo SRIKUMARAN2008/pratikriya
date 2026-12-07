@@ -134,15 +134,31 @@ function providerFor(backend: Backend) {
   });
 }
 
+/** The provider rejected the key itself: wrong, revoked, or out of credit. */
+function isCredentialFailure(error: APICallError): boolean {
+  const status = error.statusCode ?? 0;
+  if (status === 401 || status === 402 || status === 403) return true;
+  // Google answers a bad key with 400 INVALID_ARGUMENT; OpenAI's "no credits" is a 429.
+  const body = `${error.responseBody ?? ""} ${error.message}`.toLowerCase();
+  return /api[ _-]?key|insufficient_quota|billing/.test(body);
+}
+
 /**
- * True for failures that say "try again later" rather than "your request is wrong":
- * overloaded (503), rate limited (429), other 5xx, timeouts and dropped connections.
+ * True for failures another backend could answer: overloaded (503), rate limited
+ * (429), other 5xx, timeouts, dropped connections, and a key this backend rejects.
+ * A request the model itself refuses (a plain 400) is not retried elsewhere.
  */
 function isTransientFailure(error: unknown, abortSignal?: AbortSignal): boolean {
   if (abortSignal?.aborted) return false;
   if (APICallError.isInstance(error)) {
     const status = error.statusCode ?? 0;
-    return status === 408 || status === 429 || status >= 500 || (status === 0 && error.isRetryable);
+    return (
+      status === 408 ||
+      status === 429 ||
+      status >= 500 ||
+      (status === 0 && error.isRetryable) ||
+      isCredentialFailure(error)
+    );
   }
   // fetch() network failures surface as TypeError ("fetch failed").
   return error instanceof TypeError;

@@ -143,7 +143,7 @@ const AnalyzeInput = z.object({
 
 export const analyzeNotes = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => AnalyzeInput.parse(d))
+  .validator((d: unknown) => AnalyzeInput.parse(d))
   .handler(async ({ data, context }): Promise<SavedNote> => {
     const model = getAiModel();
     await enforceAiQuota("notes");
@@ -289,7 +289,7 @@ export const listNotes = createServerFn({ method: "GET" })
 
 export const deleteNote = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("study_notes").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
@@ -298,7 +298,7 @@ export const deleteNote = createServerFn({ method: "POST" })
 
 export const listCards = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ noteId: z.string().uuid().optional() }).parse(d))
+  .validator((d: unknown) => z.object({ noteId: z.string().uuid().optional() }).parse(d))
   .handler(async ({ data, context }): Promise<NoteCard[]> => {
     let q = context.supabase
       .from("note_cards")
@@ -313,7 +313,7 @@ export const listCards = createServerFn({ method: "POST" })
 
 export const reviewCard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
+  .validator((d: unknown) =>
     z.object({ id: z.string().uuid(), quality: z.enum(["again", "good", "easy"]) }).parse(d),
   )
   .handler(async ({ data, context }): Promise<NoteCard> => {
@@ -353,7 +353,7 @@ const AskInput = z.object({
 
 export const askMyNotes = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => AskInput.parse(d))
+  .validator((d: unknown) => AskInput.parse(d))
   .handler(async ({ data, context }): Promise<{ answer: string }> => {
     const model = getAiModel();
     await enforceAiQuota("notesChat");

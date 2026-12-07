@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Ask answers now stream: `POST /api/ask` sends the answer as it is written
+  (newline-delimited JSON), so the summary and explanation appear within a
+  second or two instead of after the whole answer. Older deploys without the
+  endpoint fall back to the plain server function automatically.
+- Photos are scaled down (longest side 2000 px) and re-encoded as JPEG in the
+  browser before upload on Ask, Exam, Notes and Teach, so they upload faster.
+- Tests for the streaming endpoint, its wire format, the Ask prompt builder and
+  image sizing (42 tests in all).
+
+### Fixed
+
+- When the main AI provider rejects its key (invalid, revoked or out of
+  credit), requests now go to the next configured provider instead of failing.
+- `npm run lint` finished only after several minutes because it scanned build
+  output (`.wrangler`, `.tanstack`, `.vercel`); it now finishes cleanly with
+  no warnings.
+- Replaced the deprecated `createServerFn().inputValidator()` with
+  `validator()`, removing the dev-server deprecation warnings.
+
+### Changed
+
+- The Ask, Exam, Detective and Teach pages are split into components under
+  `src/components/{ask,exam,detective,teach}`; each route file is now under
+  900 lines.
+- Dropped `framer-motion`; Teach uses `motion/react` like the rest of the app.
+
 - CI pipeline (`.github/workflows/build.yml`) now runs lint, typecheck, tests
   with coverage, and production build on every push and PR.
 - Vitest + `@vitest/coverage-v8` for measurable coverage over pure library

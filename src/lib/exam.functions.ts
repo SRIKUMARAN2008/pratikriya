@@ -108,7 +108,7 @@ const GenerateInput = z.object({
 
 export const generateExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => GenerateInput.parse(d))
+  .validator((d: unknown) => GenerateInput.parse(d))
   .handler(async ({ data, context }) => {
     const model = getAiModel();
     await enforceAiQuota("exam");
@@ -210,7 +210,7 @@ export const listExams = createServerFn({ method: "GET" })
 
 export const getExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }): Promise<SavedExam> => {
     const { data: row, error } = await context.supabase
       .from("exams")
@@ -223,7 +223,7 @@ export const getExam = createServerFn({ method: "POST" })
 
 export const deleteExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("exams").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
@@ -242,7 +242,7 @@ const EvaluateInput = z.object({
 
 export const evaluateExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => EvaluateInput.parse(d))
+  .validator((d: unknown) => EvaluateInput.parse(d))
   .handler(async ({ data, context }) => {
     if (!isAiConfigured()) throw new AiNotConfiguredError();
     await enforceAiQuota("examGrade");
@@ -367,7 +367,7 @@ export const listAttempts = createServerFn({ method: "GET" })
 
 export const listAttemptsForExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ examId: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ examId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }): Promise<SavedAttempt[]> => {
     const { data: rows, error } = await context.supabase
       .from("exam_attempts")

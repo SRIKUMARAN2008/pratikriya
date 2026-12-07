@@ -11,7 +11,7 @@ const Input = z.object({
 export const TTS_UNAVAILABLE = "TTS_UNAVAILABLE";
 
 export const speakSummary = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => Input.parse(data))
+  .validator((data: unknown) => Input.parse(data))
   .handler(async ({ data }) => {
     const speech = getSpeechBackend();
     if (!speech) throw new Error(TTS_UNAVAILABLE);
