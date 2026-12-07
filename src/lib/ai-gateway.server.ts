@@ -1,5 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { APICallError } from "ai";
+import { APICallError, wrapLanguageModel } from "ai";
 
 /**
  * One place that decides which AI backend the app talks to.
@@ -47,69 +47,77 @@ function env(name: string): string | undefined {
   return v ? v : undefined;
 }
 
-function resolveBackend(): Backend | null {
-  const modelOverride = env("AI_MODEL");
+/** Every configured backend, in priority order. The first one is the main backend. */
+function resolveBackends(): Backend[] {
+  const backends: Backend[] = [];
 
   const lovable = env("LOVABLE_API_KEY");
   if (lovable) {
-    return {
+    backends.push({
       name: "lovable-ai-gateway",
       baseURL: LOVABLE_BASE_URL,
       apiKey: lovable,
-      model: modelOverride ?? "google/gemini-3-flash-preview",
+      model: "google/gemini-3-flash-preview",
       headers: { "Lovable-API-Key": lovable },
       speech: {
         url: `${LOVABLE_BASE_URL}/audio/speech`,
         model: "openai/gpt-4o-mini-tts",
         headers: { Authorization: `Bearer ${lovable}` },
       },
-    };
+    });
   }
 
   const gemini = env("GEMINI_API_KEY") ?? env("GOOGLE_GENERATIVE_AI_API_KEY");
   if (gemini) {
-    return {
+    backends.push({
       name: "gemini",
       baseURL: GEMINI_BASE_URL,
       apiKey: gemini,
       // gemini-2.5-flash is closed to new API keys; Google points to 3.5-flash-lite instead.
-      model: modelOverride ?? "gemini-3.5-flash-lite",
+      model: "gemini-3.5-flash-lite",
       headers: { Authorization: `Bearer ${gemini}` },
       speech: null,
-    };
+    });
   }
 
   const openai = env("OPENAI_API_KEY");
   if (openai) {
-    return {
+    const base = env("OPENAI_BASE_URL") ?? OPENAI_BASE_URL;
+    backends.push({
       name: "openai",
-      baseURL: env("OPENAI_BASE_URL") ?? OPENAI_BASE_URL,
+      baseURL: base,
       apiKey: openai,
-      model: modelOverride ?? "gpt-4o-mini",
+      model: "gpt-4o-mini",
       headers: { Authorization: `Bearer ${openai}` },
       speech: {
-        url: `${env("OPENAI_BASE_URL") ?? OPENAI_BASE_URL}/audio/speech`,
+        url: `${base}/audio/speech`,
         model: "gpt-4o-mini-tts",
         headers: { Authorization: `Bearer ${openai}` },
       },
-    };
+    });
   }
 
   const generic = env("AI_API_KEY");
   const genericUrl = env("AI_BASE_URL");
   if (generic && genericUrl) {
-    const baseURL = genericUrl.replace(/\/+$/, "");
-    return {
+    backends.push({
       name: "openai-compatible",
-      baseURL,
+      baseURL: genericUrl.replace(/\/+$/, ""),
       apiKey: generic,
-      model: modelOverride ?? "gpt-4o-mini",
+      model: "gpt-4o-mini",
       headers: { Authorization: `Bearer ${generic}` },
       speech: null,
-    };
+    });
   }
 
-  return null;
+  // AI_MODEL names a model of the main backend only; backups keep their own defaults.
+  const modelOverride = env("AI_MODEL");
+  if (modelOverride && backends[0]) backends[0] = { ...backends[0], model: modelOverride };
+  return backends;
+}
+
+function resolveBackend(): Backend | null {
+  return resolveBackends()[0] ?? null;
 }
 
 /** True when some AI backend is configured. */
@@ -126,11 +134,70 @@ function providerFor(backend: Backend) {
   });
 }
 
+/**
+ * True for failures that say "try again later" rather than "your request is wrong":
+ * overloaded (503), rate limited (429), other 5xx, timeouts and dropped connections.
+ */
+function isTransientFailure(error: unknown, abortSignal?: AbortSignal): boolean {
+  if (abortSignal?.aborted) return false;
+  if (APICallError.isInstance(error)) {
+    const status = error.statusCode ?? 0;
+    return status === 408 || status === 429 || status >= 500 || (status === 0 && error.isRetryable);
+  }
+  // fetch() network failures surface as TypeError ("fetch failed").
+  return error instanceof TypeError;
+}
+
+/**
+ * Wraps `model` so that when its provider is overloaded or rate limited, the same
+ * request goes to the next configured backend instead of failing. With only one
+ * backend configured the model is returned as is.
+ */
+function withBackupBackends(model: ReturnType<ReturnType<typeof providerFor>>, primary: Backend) {
+  const backups = resolveBackends().filter((b) => b.name !== primary.name);
+  if (backups.length === 0) return model;
+  const backupModels = backups.map((b) => ({ name: b.name, model: providerFor(b)(b.model) }));
+
+  async function run<T>(
+    first: () => PromiseLike<T>,
+    next: (m: (typeof backupModels)[number]["model"]) => PromiseLike<T>,
+    abortSignal?: AbortSignal,
+  ): Promise<T> {
+    try {
+      return await first();
+    } catch (error) {
+      if (!isTransientFailure(error, abortSignal)) throw error;
+      let lastError = error;
+      for (const backup of backupModels) {
+        console.warn(`[ai] ${primary.name} unavailable, trying ${backup.name}`);
+        try {
+          return await next(backup.model);
+        } catch (backupError) {
+          lastError = backupError;
+          if (!isTransientFailure(backupError, abortSignal)) break;
+        }
+      }
+      // Report the main backend's error unless a backup failed for its own reason.
+      throw lastError === error ? error : lastError;
+    }
+  }
+
+  return wrapLanguageModel({
+    model,
+    middleware: {
+      wrapGenerate: ({ doGenerate, params }) =>
+        run(doGenerate, (m) => m.doGenerate(params), params.abortSignal),
+      wrapStream: ({ doStream, params }) =>
+        run(doStream, (m) => m.doStream(params), params.abortSignal),
+    },
+  });
+}
+
 /** The chat model every AI feature uses. Throws a friendly error when nothing is configured. */
 export function getAiModel() {
   const backend = resolveBackend();
   if (!backend) throw new AiNotConfiguredError();
-  return providerFor(backend)(backend.model);
+  return withBackupBackends(providerFor(backend)(backend.model), backend);
 }
 
 /**
@@ -196,7 +263,7 @@ export async function withAiModel<T>(
       console.warn(`[ai] smart model "${smart}" failed, falling back to "${backend.model}"`);
     }
   }
-  return task(provider(backend.model));
+  return task(withBackupBackends(provider(backend.model), backend));
 }
 
 /** Speech endpoint for the "Listen" feature, or null when the backend can't speak. */
