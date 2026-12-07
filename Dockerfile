@@ -12,11 +12,14 @@ RUN npm ci
 COPY . .
 # VITE_* env vars must be provided at build time (Vite inlines them).
 ARG VITE_SUPABASE_URL
-ARG VITE_SUPABASE_ANON_KEY
+ARG VITE_SUPABASE_PUBLISHABLE_KEY
 ARG VITE_SUPABASE_PROJECT_ID
 ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL \
-    VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY \
+    VITE_SUPABASE_PUBLISHABLE_KEY=$VITE_SUPABASE_PUBLISHABLE_KEY \
     VITE_SUPABASE_PROJECT_ID=$VITE_SUPABASE_PROJECT_ID
+# The default build targets Cloudflare Workers (Lovable hosting); build a plain
+# Node server instead so this image can run it with `node`.
+ENV NITRO_PRESET=node-server
 RUN npm run build
 
 # ─── Runtime stage ───────────────────────────────────────────────────────────

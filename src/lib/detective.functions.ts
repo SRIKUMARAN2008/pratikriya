@@ -1,11 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { generateObject, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
-import { createLovableAiGatewayProvider } from "./ai-gateway.server";
+import { getAiModel } from "./ai-gateway.server";
+import { enforceAiQuota } from "./rate-limit.server";
 import { librarySnippet, SUSPECTS } from "./detective-misconceptions";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-
-const MODEL = "google/gemini-3-flash-preview";
 
 const SuspectSchema = z.object({
   cause: z.string(),
@@ -125,9 +124,8 @@ export const openCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => OpenInput.parse(d))
   .handler(async ({ data, context }): Promise<DetectiveCase> => {
-    const key = process.env.LOVABLE_API_KEY;
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
-    const gateway = createLovableAiGatewayProvider(key);
+    const model = getAiModel();
+    await enforceAiQuota("detective");
 
     const { data: past } = await context.supabase
       .from("detective_cases")
@@ -167,7 +165,7 @@ Time taken: ${data.timeTakenSeconds} seconds`;
     let report: OpenReport;
     try {
       const { object } = await generateObject({
-        model: gateway(MODEL),
+        model,
         system,
         prompt,
         schema: OpenSchema,
@@ -230,9 +228,8 @@ export const concludeCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => ConcludeInput.parse(d))
   .handler(async ({ data, context }): Promise<DetectiveCase> => {
-    const key = process.env.LOVABLE_API_KEY;
-    if (!key) throw new Error("Missing LOVABLE_API_KEY");
-    const gateway = createLovableAiGatewayProvider(key);
+    const model = getAiModel();
+    await enforceAiQuota("detective");
 
     const { data: current, error: readErr } = await context.supabase
       .from("detective_cases")
@@ -320,7 +317,7 @@ ${probeTranscript}`;
     let verdict: Verdict;
     try {
       const { object } = await generateObject({
-        model: gateway(MODEL),
+        model,
         system,
         prompt,
         schema: VerdictSchema,

@@ -15,6 +15,7 @@ import { reportLovableError } from "../lib/lovable-error-reporting";
 import { supabase } from "@/integrations/supabase/client";
 import { Toaster } from "sonner";
 import { registerPWA } from "@/lib/pwa-register";
+import { isSupabaseConfigured } from "@/lib/supabase-env";
 
 function NotFoundComponent() {
   return (
@@ -144,17 +145,17 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             {
               "@type": "Organization",
               name: "Pratikriya",
-              url: "https://clarityaii.lovable.app",
+              url: "https://pratikriya.lovable.app",
               description:
                 "Pratikriya is an AI tutor that gives students instant, personalized feedback on academic questions.",
             },
             {
               "@type": "WebSite",
               name: "Pratikriya",
-              url: "https://clarityaii.lovable.app",
+              url: "https://pratikriya.lovable.app",
               potentialAction: {
                 "@type": "SearchAction",
-                target: "https://clarityaii.lovable.app/?q={search_term_string}",
+                target: "https://pratikriya.lovable.app/?q={search_term_string}",
                 "query-input": "required name=search_term_string",
               },
             },
@@ -189,6 +190,7 @@ function RootComponent() {
 
   useEffect(() => {
     registerPWA();
+    if (!isSupabaseConfigured) return;
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
       router.invalidate();

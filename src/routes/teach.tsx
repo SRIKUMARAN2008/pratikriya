@@ -31,6 +31,7 @@ import { Progress } from "@/components/ui/progress";
 import { useAuth } from "@/hooks/use-auth";
 import { Whiteboard } from "@/components/teach/whiteboard";
 import { speakSummary } from "@/lib/tts.functions";
+import { speakInBrowser, stopBrowserSpeech } from "@/lib/browser-speech";
 import {
   PERSONALITIES,
   deleteTeachSession,
@@ -372,16 +373,26 @@ function SessionView({ sessionId, onExit }: { sessionId: string; onExit: () => v
   }, [messages.length]);
 
   async function speak(content: string) {
+    audioRef.current?.pause();
+    stopBrowserSpeech();
     try {
       const res = await ttsFn({ data: { text: content.slice(0, 3800) } });
       const audio = new Audio(`data:${res.mime};base64,${res.audio}`);
-      audioRef.current?.pause();
       audioRef.current = audio;
       await audio.play();
     } catch {
-      toast.error("Couldn't play your student's voice.");
+      // No server voice available (or it failed) — use the browser's own voice.
+      if (!speakInBrowser(content)) toast.error("Couldn't play your student's voice.");
     }
   }
+
+  useEffect(
+    () => () => {
+      audioRef.current?.pause();
+      stopBrowserSpeech();
+    },
+    [],
+  );
 
   const turnMut = useMutation({
     mutationFn: (vars: {

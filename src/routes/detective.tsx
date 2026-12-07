@@ -57,9 +57,9 @@ export const Route = createFileRoute("/detective")({
           "Every mistake is a clue. Find the root cause of your errors and repair the concept for good.",
       },
       { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://clarityaii.lovable.app/detective" },
+      { property: "og:url", content: "https://pratikriya.lovable.app/detective" },
     ],
-    links: [{ rel: "canonical", href: "https://clarityaii.lovable.app/detective" }],
+    links: [{ rel: "canonical", href: "https://pratikriya.lovable.app/detective" }],
   }),
 });
 

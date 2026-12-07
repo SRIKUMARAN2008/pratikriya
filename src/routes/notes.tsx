@@ -32,6 +32,7 @@ import {
   type SavedNote,
 } from "@/lib/notes.functions";
 import { NoteDetail } from "@/components/notes/note-detail";
+import { extractOfficeText, isLegacyOffice, officeKind } from "@/lib/office-text";
 
 export const Route = createFileRoute("/notes")({
   component: NotesPage,
@@ -50,17 +51,22 @@ export const Route = createFileRoute("/notes")({
           "Turn any study material into notes, flashcards, MCQs, mind maps and a 7-day revision plan.",
       },
       { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://clarityaii.lovable.app/notes" },
+      { property: "og:url", content: "https://pratikriya.lovable.app/notes" },
     ],
-    links: [{ rel: "canonical", href: "https://clarityaii.lovable.app/notes" }],
+    links: [{ rel: "canonical", href: "https://pratikriya.lovable.app/notes" }],
   }),
 });
 
 const glass = "rounded-2xl border border-border/60 bg-card/70 backdrop-blur-xl shadow-sm";
 
 const ACCEPT =
-  ".pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint,image/*";
-const MAX_BYTES = 50 * 1024 * 1024;
+  ".pdf,.docx,.pptx,.txt,.md,.jpg,.jpeg,.png,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown,image/*";
+// PDFs and images are sent to the model inline, which caps a request at about 20 MB.
+const MAX_BYTES = 15 * 1024 * 1024;
+const MAX_INLINE_TOTAL = 20 * 1024 * 1024;
+const MAX_TEXT_CHARS = 120_000;
+
+const isTextFile = (f: File) => f.type.startsWith("text/") || /\.(txt|md)$/i.test(f.name);
 
 const STEPS = [
   "Extracting text and equations",
@@ -111,13 +117,40 @@ function NotesPage() {
 
   const run = useMutation({
     mutationFn: async () => {
+      // Word/PowerPoint/text files are turned into text here; PDFs and images go inline.
+      const textParts: string[] = [];
+      const textSourceNames: string[] = [];
+      const inline: PendingFile[] = [];
+      for (const f of files) {
+        if (officeKind(f.file.name)) {
+          const text = await extractOfficeText(f.file);
+          if (text.trim()) {
+            textParts.push(`--- From ${f.file.name} ---\n${text}`);
+            textSourceNames.push(f.file.name);
+          }
+        } else if (isTextFile(f.file)) {
+          textParts.push(`--- From ${f.file.name} ---\n${await f.file.text()}`);
+          textSourceNames.push(f.file.name);
+        } else {
+          inline.push(f);
+        }
+      }
+      if (inline.reduce((n, f) => n + f.file.size, 0) > MAX_INLINE_TOTAL) {
+        throw new Error("PDFs and images together must be under 20 MB. Remove a file or split it.");
+      }
       const payload = await Promise.all(
-        files.map(async (f) => ({ name: f.file.name, dataUrl: await readAsDataUrl(f.file) })),
+        inline.map(async (f) => ({ name: f.file.name, dataUrl: await readAsDataUrl(f.file) })),
       );
+      if (pastedText.trim()) textParts.push(pastedText.trim());
+      const combined = textParts.join("\n\n").slice(0, MAX_TEXT_CHARS);
+      if (!payload.length && !combined.trim()) {
+        throw new Error("Those files didn't contain any readable text.");
+      }
       return analyze({
         data: {
           files: payload,
-          pastedText: pastedText.trim() || undefined,
+          pastedText: combined || undefined,
+          textSourceNames,
           subjectHint: subject.trim() || undefined,
           depth,
           mcqCount,
@@ -154,14 +187,34 @@ function NotesPage() {
     return () => clearInterval(t);
   }, [run.isPending]);
 
-  useEffect(() => () => files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview)), [files]);
+  // Free image previews only when the page unmounts (removing a file frees its own).
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  useEffect(
+    () => () => filesRef.current.forEach((f) => f.preview && URL.revokeObjectURL(f.preview)),
+    [],
+  );
+
+  function removeFile(id: string) {
+    setFiles((list) => {
+      const gone = list.find((x) => x.id === id);
+      if (gone?.preview) URL.revokeObjectURL(gone.preview);
+      return list.filter((x) => x.id !== id);
+    });
+  }
 
   function addFiles(list: FileList | null) {
     if (!list) return;
     const next: PendingFile[] = [];
     for (const file of Array.from(list)) {
+      if (isLegacyOffice(file.name)) {
+        toast.error(
+          `${file.name}: older .doc/.ppt files can't be read. Save it as PDF, .docx or .pptx.`,
+        );
+        continue;
+      }
       if (file.size > MAX_BYTES) {
-        toast.error(`${file.name} is larger than 50 MB`);
+        toast.error(`${file.name} is larger than 15 MB`);
         continue;
       }
       next.push({
@@ -241,7 +294,7 @@ function NotesPage() {
                 <UploadCloud className="mb-3 h-9 w-9 text-primary" />
                 <p className="font-medium">Drag & drop your notes here</p>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  PDF, DOC, DOCX, PPT, PPTX, JPG, PNG, WEBP · up to 50 MB each · 5 files max
+                  PDF, DOCX, PPTX, TXT, JPG, PNG, WEBP · up to 15 MB each · 5 files max
                 </p>
                 <Button
                   className="mt-4"
@@ -291,7 +344,7 @@ function NotesPage() {
                         size="icon"
                         variant="ghost"
                         aria-label={`Remove ${f.file.name}`}
-                        onClick={() => setFiles((x) => x.filter((y) => y.id !== f.id))}
+                        onClick={() => removeFile(f.id)}
                       >
                         <X className="h-4 w-4" />
                       </Button>

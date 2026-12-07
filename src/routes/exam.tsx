@@ -57,9 +57,9 @@ export const Route = createFileRoute("/exam")({
           "Generate quizzes from your own PDFs and notes. Get scored, analyzed, and coached on weak topics.",
       },
       { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://clarityaii.lovable.app/exam" },
+      { property: "og:url", content: "https://pratikriya.lovable.app/exam" },
     ],
-    links: [{ rel: "canonical", href: "https://clarityaii.lovable.app/exam" }],
+    links: [{ rel: "canonical", href: "https://pratikriya.lovable.app/exam" }],
   }),
 });
 
