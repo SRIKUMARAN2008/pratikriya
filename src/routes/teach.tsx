@@ -30,6 +30,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Progress } from "@/components/ui/progress";
 import { useAuth } from "@/hooks/use-auth";
 import { Whiteboard } from "@/components/teach/whiteboard";
+import { Markdown } from "@/components/markdown";
 import { speakSummary } from "@/lib/tts.functions";
 import { speakInBrowser, stopBrowserSpeech } from "@/lib/browser-speech";
 import {
@@ -44,6 +45,7 @@ import {
   type TeachMessage,
   type TeachSession,
 } from "@/lib/teach.functions";
+import { friendlyError } from "@/lib/friendly-error";
 
 export const Route = createFileRoute("/teach")({
   component: TeachPage,
@@ -176,7 +178,7 @@ function Welcome({ onStarted }: { onStarted: (id: string) => void }) {
       qc.invalidateQueries({ queryKey: ["teach-sessions"] });
       onStarted(res.session.id);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   const removeMut = useMutation({
@@ -421,7 +423,7 @@ function SessionView({ sessionId, onExit }: { sessionId: string; onExit: () => v
       setImage(null);
       if (voiceReplies) void speak(res.student.content);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   const endMut = useMutation({
@@ -432,7 +434,7 @@ function SessionView({ sessionId, onExit }: { sessionId: string; onExit: () => v
       qc.invalidateQueries({ queryKey: ["teach-sessions"] });
       setTab("chat");
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   function toggleMic() {
@@ -776,7 +778,13 @@ function MessageBubble({ m, onSpeak }: { m: TeachMessage; onSpeak: () => void })
               : "rounded-2xl rounded-bl-sm border border-border bg-muted/50 px-4 py-2.5 text-sm text-foreground"
           }
         >
-          <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
+          {isTeacher ? (
+            <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
+          ) : (
+            <Markdown breaks prose>
+              {m.content}
+            </Markdown>
+          )}
         </div>
         {!isTeacher && (
           <button

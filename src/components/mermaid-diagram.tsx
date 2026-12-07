@@ -3,6 +3,7 @@ import mermaid from "mermaid";
 import { Button } from "@/components/ui/button";
 import { Download, Share2, Maximize2 } from "lucide-react";
 import { toast } from "sonner";
+import { sanitizeMermaid } from "@/lib/mermaid-sanitize";
 
 let initialized = false;
 function ensureInit() {
@@ -39,8 +40,15 @@ export function MermaidDiagram({ code }: { code: string }) {
     let cancelled = false;
     let revokeSvg: string | null = null;
     ensureInit();
+    const renderId = () => `${idRef.current}-${Math.random().toString(36).slice(2, 8)}`;
+    // AI-written diagrams often break on special characters in labels: try the code as
+    // written, then a repaired copy, before giving up.
     mermaid
-      .render(`${idRef.current}-${Date.now().toString(36)}`, code)
+      .render(renderId(), code)
+      .catch(() => {
+        const fixed = sanitizeMermaid(code);
+        return mermaid.render(renderId(), fixed);
+      })
       .then(({ svg }) => {
         if (cancelled) return;
         // Ensure the SVG has explicit dimensions for canvas rasterization.
@@ -48,13 +56,20 @@ export function MermaidDiagram({ code }: { code: string }) {
         const doc = parser.parseFromString(svg, "image/svg+xml");
         const svgEl = doc.documentElement as unknown as SVGSVGElement;
         const viewBox = svgEl.getAttribute("viewBox");
-        let width = parseFloat(svgEl.getAttribute("width") || "0");
-        let height = parseFloat(svgEl.getAttribute("height") || "0");
-        if ((!width || !height) && viewBox) {
-          const [, , vw, vh] = viewBox.split(/\s+/).map(Number);
-          width = width || vw;
-          height = height || vh;
+        // Mermaid writes width="100%", which is not a pixel size: take the real size
+        // from the viewBox and only fall back to absolute width/height attributes.
+        const px = (v: string | null) => (v && !v.trim().endsWith("%") ? parseFloat(v) : 0);
+        let width = 0;
+        let height = 0;
+        if (viewBox) {
+          const [, , vw, vh] = viewBox.split(/[\s,]+/).map(Number);
+          if (vw > 0 && vh > 0) {
+            width = vw;
+            height = vh;
+          }
         }
+        width = width || px(svgEl.getAttribute("width"));
+        height = height || px(svgEl.getAttribute("height"));
         width = width || 800;
         height = height || 500;
         svgEl.setAttribute("width", String(width));
@@ -157,10 +172,12 @@ export function MermaidDiagram({ code }: { code: string }) {
 
   if (error) {
     return (
-      <div className="rounded-xl border border-border bg-muted/50 p-4 text-xs text-muted-foreground">
-        Couldn't render diagram. Here's the source:
-        <pre className="mt-2 overflow-x-auto text-[11px]">{code}</pre>
-      </div>
+      <details className="rounded-xl border border-border bg-muted/40 p-4 text-xs text-muted-foreground">
+        <summary className="cursor-pointer select-none">
+          This diagram couldn't be drawn. Show its outline
+        </summary>
+        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-[11px]">{code}</pre>
+      </details>
     );
   }
 

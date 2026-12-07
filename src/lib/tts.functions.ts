@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { getSpeechBackend } from "./ai-gateway.server";
 import { enforceAiQuota } from "./rate-limit.server";
+import { speechText } from "./speech-text";
 
 const Input = z.object({
   text: z.string().min(1).max(4000),
@@ -15,6 +16,8 @@ export const speakSummary = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const speech = getSpeechBackend();
     if (!speech) throw new Error(TTS_UNAVAILABLE);
+    const input = speechText(data.text);
+    if (!input) throw new Error(TTS_UNAVAILABLE);
     await enforceAiQuota("tts");
 
     const res = await fetch(speech.url, {
@@ -22,7 +25,7 @@ export const speakSummary = createServerFn({ method: "POST" })
       headers: { ...speech.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: speech.model,
-        input: data.text,
+        input,
         voice: "shimmer",
         response_format: "mp3",
         instructions:

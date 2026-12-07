@@ -75,7 +75,8 @@ Teaching style:
 - Match depth to the student: simple words and everyday analogies for basic questions, rigour for advanced ones.
 - Explain the "why", not just the "what". Build from what the student already knows to the new idea.
 - Be kind and patient, never condescending. Never say "as an AI".
-- Write maths plainly without LaTeX (e.g. x^2 + 3x - 4 = 0, sqrt(2), a/b).
+- Maths in explanation: use LaTeX between dollar signs, $x^2 + 3x - 4 = 0$ inline and $$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$ on its own line for key equations. Write money as "Rs 50" or "USD 5", never with a bare $ sign.
+- summary, keyTakeaways, reflection and diagram labels are read aloud or drawn as plain text: there write maths plainly without LaTeX (e.g. x^2 + 3x - 4 = 0, sqrt(2), a/b).
 
 Structure rules (strict):
 - workingNotes: your private scratchpad (solve + verify). The student never sees it.
@@ -165,7 +166,7 @@ export const deepenAnswer = createServerFn({ method: "POST" })
 Rules:
 - Focus tightly on what the student is asking to clarify — do not repeat the whole original answer.
 - Go deeper: unpack the reasoning, work through a fuller example, define terms, or show more intermediate steps.
-- Use clear markdown: short paragraphs, numbered steps, bullet lists, plain-text formulas (no LaTeX).
+- Use clear markdown: short paragraphs, numbered steps, bullet lists. Write maths in LaTeX between dollar signs ($a^2 + b^2 = c^2$ inline, $$...$$ on its own line for key equations). Write money as "Rs 50" or "USD 5", never with a bare $ sign.
 - Stay kind and encouraging; never condescending.
 - Reply in the same language the student used.
 - Check every step and calculation before you write it. If the original answer contained a mistake, say so plainly and correct it.`;

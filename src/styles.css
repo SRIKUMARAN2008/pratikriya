@@ -155,3 +155,10 @@
     color: var(--color-foreground);
   }
 }
+
+/* Wide equations scroll inside their own box instead of widening the page on phones. */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}

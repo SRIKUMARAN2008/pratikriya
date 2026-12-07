@@ -1,3 +1,5 @@
+import { speechText as plain } from "./speech-text";
+
 /**
  * Fallback voice using the browser's built-in speech synthesis, used when the
  * server has no text-to-speech backend or the request fails. Free, offline-capable,
@@ -6,16 +8,6 @@
 
 export function canSpeakInBrowser(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window;
-}
-
-/** Strip markdown so the voice doesn't read out asterisks and hashes. */
-function plain(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/[`*_#>~|]/g, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function pickVoice(): SpeechSynthesisVoice | undefined {
