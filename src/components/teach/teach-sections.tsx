@@ -41,6 +41,8 @@ import {
   type TeachSession,
 } from "@/lib/teach.functions";
 import { fileToDataUrl } from "@/lib/file-to-data-url";
+import { readAiStream, type ProgressPreview } from "@/lib/ai-stream";
+import { AiProgress } from "@/components/ai-progress";
 
 const EMOTION_FACE: Record<string, string> = {
   curious: "🤔",
@@ -295,6 +297,11 @@ export function SessionView({ sessionId, onExit }: { sessionId: string; onExit: 
   const recognitionRef = useRef<any>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  // What the student is writing right now, and the teacher message it answers.
+  const [liveReply, setLiveReply] = useState<string | null>(null);
+  const [pendingTeacher, setPendingTeacher] = useState<TeachMessage | null>(null);
+  const [reportPreview, setReportPreview] = useState<ProgressPreview | null>(null);
+
   const q = useQuery({
     queryKey: ["teach-session", sessionId],
     queryFn: () => getFn({ data: { sessionId } }),
@@ -309,7 +316,7 @@ export function SessionView({ sessionId, onExit }: { sessionId: string; onExit: 
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length]);
+  }, [messages.length, pendingTeacher, liveReply]);
 
   async function speak(content: string) {
     audioRef.current?.pause();
@@ -334,13 +341,26 @@ export function SessionView({ sessionId, onExit }: { sessionId: string; onExit: 
   );
 
   const turnMut = useMutation({
-    mutationFn: (vars: {
+    mutationFn: async (vars: {
       text?: string;
       imageDataUrl?: string;
       attachmentType?: "drawing" | "photo";
       request?: "teach" | "explain_back" | "practice";
-    }) =>
-      sendFn({
+    }) => {
+      const said = vars.text?.trim() ?? "";
+      if (said || vars.imageDataUrl) {
+        setPendingTeacher({
+          id: "pending-teacher",
+          role: "teacher",
+          content: said,
+          kind: vars.request ?? "teach",
+          emotion: "",
+          knowledge: 0,
+          attachment_type: vars.attachmentType ?? null,
+          created_at: new Date().toISOString(),
+        });
+      }
+      const stream = await sendFn({
         data: {
           sessionId,
           text: vars.text ?? "",
@@ -348,7 +368,13 @@ export function SessionView({ sessionId, onExit }: { sessionId: string; onExit: 
           attachmentType: vars.attachmentType,
           request: vars.request ?? "teach",
         },
-      }),
+      });
+      return readAiStream(stream, (p) => setLiveReply(p.reply));
+    },
+    onSettled: () => {
+      setLiveReply(null);
+      setPendingTeacher(null);
+    },
     onSuccess: (res) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       qc.setQueryData(["teach-session", sessionId], (old: any) => ({
@@ -364,7 +390,8 @@ export function SessionView({ sessionId, onExit }: { sessionId: string; onExit: 
   });
 
   const endMut = useMutation({
-    mutationFn: () => endFn({ data: { sessionId } }),
+    mutationFn: async () => readAiStream(await endFn({ data: { sessionId } }), setReportPreview),
+    onSettled: () => setReportPreview(null),
     onSuccess: (s) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       qc.setQueryData(["teach-session", sessionId], (old: any) => ({ ...old, session: s }));
@@ -681,12 +708,35 @@ export function SessionView({ sessionId, onExit }: { sessionId: string; onExit: 
                   <MessageBubble key={m.id} m={m} onSpeak={() => speak(m.content)} />
                 ))}
               </AnimatePresence>
-              {busy && (
-                <p className="text-xs italic text-muted-foreground">Your student is thinking…</p>
+              {pendingTeacher && (
+                <MessageBubble key={pendingTeacher.id} m={pendingTeacher} onSpeak={() => {}} />
               )}
+              {busy &&
+                (liveReply ? (
+                  <MessageBubble
+                    key="live-reply"
+                    streaming
+                    m={{
+                      id: "live-reply",
+                      role: "student",
+                      content: liveReply,
+                      kind: "chat",
+                      emotion: session.emotion,
+                      knowledge: session.knowledge,
+                      attachment_type: null,
+                      created_at: "",
+                    }}
+                    onSpeak={() => {}}
+                  />
+                ) : (
+                  <p className="text-xs italic text-muted-foreground">Your student is thinking…</p>
+                ))}
             </div>
           </GlassCard>
 
+          {endMut.isPending && (
+            <AiProgress preview={reportPreview} waiting="Your coach is reviewing the lesson…" />
+          )}
           {session.report && <ReportCard session={session} />}
         </div>
       </div>
@@ -694,7 +744,16 @@ export function SessionView({ sessionId, onExit }: { sessionId: string; onExit: 
   );
 }
 
-export function MessageBubble({ m, onSpeak }: { m: TeachMessage; onSpeak: () => void }) {
+export function MessageBubble({
+  m,
+  onSpeak,
+  streaming = false,
+}: {
+  m: TeachMessage;
+  onSpeak: () => void;
+  /** The reply is still being written: no "Hear it" yet. */
+  streaming?: boolean;
+}) {
   const isTeacher = m.role === "teacher";
   return (
     <motion.div
@@ -717,7 +776,7 @@ export function MessageBubble({ m, onSpeak }: { m: TeachMessage; onSpeak: () => 
         >
           <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
         </div>
-        {!isTeacher && (
+        {!isTeacher && !streaming && (
           <button
             type="button"
             onClick={onSpeak}

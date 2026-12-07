@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
-import { generateObject, generateText, NoObjectGeneratedError } from "ai";
+import { NoObjectGeneratedError, streamObject, streamText } from "ai";
 import { z } from "zod";
-import { getAiModel } from "./ai-gateway.server";
+import { getStreamingModel } from "./ai-gateway.server";
+import { aiStream, collectObject, collectText } from "./ai-stream.server";
+import { partialCount, partialString, type ProgressPreview } from "./ai-stream";
 import { enforceAiQuota } from "./rate-limit.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
@@ -141,11 +143,32 @@ const AnalyzeInput = z.object({
   mcqCount: z.number().int().min(5).max(50).default(15),
 });
 
+/** What the student sees while their study pack is being written. */
+function packPreview(partial: Record<string, unknown>, mcqCount: number): ProgressPreview {
+  const title = partialString(partial.title);
+  const sections = Array.isArray(partial.smartNotes) ? partial.smartNotes : [];
+  const latest = sections.at(-1) as Record<string, unknown> | undefined;
+  const latestText = latest
+    ? `### ${partialString(latest.heading)}\n\n${partialString(latest.explanation)}`
+    : "";
+  return {
+    headline: title ? `Building "${title}"…` : "Reading your material…",
+    text: partialString(partial.summaryShort) || latestText,
+    counts: [
+      { label: "topics", done: partialCount(partial.topics) },
+      { label: "note sections", done: partialCount(partial.smartNotes) },
+      { label: "flashcards", done: partialCount(partial.flashcards) },
+      { label: "MCQs", done: partialCount(partial.mcqs), target: mcqCount },
+      { label: "formulas", done: partialCount(partial.formulas) },
+    ],
+  };
+}
+
 export const analyzeNotes = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => AnalyzeInput.parse(d))
-  .handler(async ({ data, context }): Promise<SavedNote> => {
-    const model = getAiModel();
+  .handler(async ({ data, context }) => {
+    const model = getStreamingModel();
     await enforceAiQuota("notes");
     if (!data.files.length && !data.pastedText?.trim()) {
       throw new Error("Upload at least one file or paste your notes.");
@@ -194,81 +217,86 @@ Rules:
     ];
     for (const f of data.files) parts.push(toFilePart(f.dataUrl));
 
-    let pack: NotesPack;
-    try {
-      const { object } = await generateObject({
-        model,
-        system,
-        messages: [{ role: "user", content: parts }],
-        schema: PackSchema,
-      });
-      pack = object;
-    } catch (err) {
-      if (NoObjectGeneratedError.isInstance(err)) {
-        throw new Error(
-          "Couldn't read that material clearly. Try a sharper scan, a smaller file, or paste the text.",
+    return aiStream<ProgressPreview, SavedNote>(async (emit) => {
+      let pack: NotesPack;
+      try {
+        pack = await collectObject(
+          streamObject({
+            model,
+            system,
+            messages: [{ role: "user", content: parts }],
+            schema: PackSchema,
+            onError: () => {},
+          }),
+          (partial) => emit(packPreview(partial, data.mcqCount)),
+        );
+      } catch (err) {
+        if (NoObjectGeneratedError.isInstance(err)) {
+          throw new Error(
+            "Couldn't read that material clearly. Try a sharper scan, a smaller file, or paste the text.",
+          );
+        }
+        throw err;
+      }
+
+      // sanitise
+      pack.mindmap = (pack.mindmap || "").replace(/```[a-z]*\n?/gi, "").trim();
+      pack.mcqs = pack.mcqs
+        .filter((m) => m.options?.length >= 2)
+        .map((m) => {
+          const idx = Math.max(0, Math.min(m.options.length - 1, Math.round(m.answerIndex ?? 0)));
+          // Keep at most 4 options without ever dropping the correct one.
+          if (idx < 4) return { ...m, options: m.options.slice(0, 4), answerIndex: idx };
+          return { ...m, options: [...m.options.slice(0, 3), m.options[idx]], answerIndex: 3 };
+        });
+      pack.topics = pack.topics.map((t) => ({
+        ...t,
+        importance: Math.max(1, Math.min(5, Math.round(t.importance || 3))),
+      }));
+
+      const topicNames = pack.topics.map((t) => t.name).slice(0, 20);
+      const sourceType = data.files.length
+        ? data.files[0].dataUrl.startsWith("data:image/")
+          ? "image"
+          : "document"
+        : "text";
+
+      const { data: row, error } = await context.supabase
+        .from("study_notes")
+        .insert({
+          user_id: context.userId,
+          title: (pack.title || "Untitled notes").slice(0, 200),
+          subject: (pack.subject || data.subjectHint || "General").slice(0, 80),
+          chapter: (pack.chapter || "").slice(0, 120),
+          source_name:
+            [...data.files.map((f) => f.name), ...data.textSourceNames].join(", ").slice(0, 300) ||
+            null,
+          source_type: sourceType,
+          extracted_text: (data.pastedText ?? "").slice(0, 100_000),
+          pack,
+          topics: topicNames,
+        })
+        .select("id, title, subject, chapter, source_name, source_type, topics, pack, created_at")
+        .single();
+      if (error) throw new Error(error.message);
+
+      if (pack.flashcards.length) {
+        const now = Date.now();
+        await context.supabase.from("note_cards").insert(
+          pack.flashcards.slice(0, 60).map((c) => ({
+            note_id: row.id,
+            user_id: context.userId,
+            front: c.front,
+            back: c.back,
+            category: c.category || "concept",
+            difficulty: c.difficulty || "medium",
+            due_at: new Date(now).toISOString(),
+          })),
         );
       }
-      throw err;
-    }
 
-    // sanitise
-    pack.mindmap = (pack.mindmap || "").replace(/```[a-z]*\n?/gi, "").trim();
-    pack.mcqs = pack.mcqs
-      .filter((m) => m.options?.length >= 2)
-      .map((m) => {
-        const idx = Math.max(0, Math.min(m.options.length - 1, Math.round(m.answerIndex ?? 0)));
-        // Keep at most 4 options without ever dropping the correct one.
-        if (idx < 4) return { ...m, options: m.options.slice(0, 4), answerIndex: idx };
-        return { ...m, options: [...m.options.slice(0, 3), m.options[idx]], answerIndex: 3 };
-      });
-    pack.topics = pack.topics.map((t) => ({
-      ...t,
-      importance: Math.max(1, Math.min(5, Math.round(t.importance || 3))),
-    }));
-
-    const topicNames = pack.topics.map((t) => t.name).slice(0, 20);
-    const sourceType = data.files.length
-      ? data.files[0].dataUrl.startsWith("data:image/")
-        ? "image"
-        : "document"
-      : "text";
-
-    const { data: row, error } = await context.supabase
-      .from("study_notes")
-      .insert({
-        user_id: context.userId,
-        title: (pack.title || "Untitled notes").slice(0, 200),
-        subject: (pack.subject || data.subjectHint || "General").slice(0, 80),
-        chapter: (pack.chapter || "").slice(0, 120),
-        source_name:
-          [...data.files.map((f) => f.name), ...data.textSourceNames].join(", ").slice(0, 300) ||
-          null,
-        source_type: sourceType,
-        extracted_text: (data.pastedText ?? "").slice(0, 100_000),
-        pack,
-        topics: topicNames,
-      })
-      .select("id, title, subject, chapter, source_name, source_type, topics, pack, created_at")
-      .single();
-    if (error) throw new Error(error.message);
-
-    if (pack.flashcards.length) {
-      const now = Date.now();
-      await context.supabase.from("note_cards").insert(
-        pack.flashcards.slice(0, 60).map((c) => ({
-          note_id: row.id,
-          user_id: context.userId,
-          front: c.front,
-          back: c.back,
-          category: c.category || "concept",
-          difficulty: c.difficulty || "medium",
-          due_at: new Date(now).toISOString(),
-        })),
-      );
-    }
-
-    return row as SavedNote;
+      return row as SavedNote;
+    });
   });
 
 /* ---------------- library ---------------- */
@@ -354,8 +382,8 @@ const AskInput = z.object({
 export const askMyNotes = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => AskInput.parse(d))
-  .handler(async ({ data, context }): Promise<{ answer: string }> => {
-    const model = getAiModel();
+  .handler(async ({ data, context }) => {
+    const model = getStreamingModel();
     await enforceAiQuota("notesChat");
 
     const { data: note, error } = await context.supabase
@@ -392,10 +420,16 @@ ${
 }
 Cite the section heading or page reference from the notes when possible. Use markdown: short paragraphs, bullets, numbered steps for derivations or numericals.`;
 
-    const { text } = await generateText({
-      model,
-      system,
-      prompt: `Student's notes (JSON):\n${contextText}\n\nStudent asks: ${data.question}`,
+    return aiStream<{ text: string }, { answer: string }>(async (emit) => {
+      const text = await collectText(
+        streamText({
+          model,
+          system,
+          prompt: `Student's notes (JSON):\n${contextText}\n\nStudent asks: ${data.question}`,
+          onError: () => {},
+        }),
+        (soFar) => emit({ text: soFar }),
+      );
+      return { answer: text };
     });
-    return { answer: text };
   });

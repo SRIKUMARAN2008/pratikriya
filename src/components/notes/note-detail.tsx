@@ -35,6 +35,7 @@ import {
   type NoteCard,
   type SavedNote,
 } from "@/lib/notes.functions";
+import { readAiStream } from "@/lib/ai-stream";
 
 const glass = "rounded-2xl border border-border/60 bg-card/70 backdrop-blur-xl shadow-sm";
 
@@ -251,15 +252,18 @@ function SmartNoteSection({
   const ask = useServerFn(askMyNotes);
   const [simple, setSimple] = useState<string | null>(null);
   const eli = useMutation({
-    mutationFn: () =>
-      ask({
+    mutationFn: async () => {
+      setSimple(null);
+      const stream = await ask({
         data: {
           noteId,
           question: `Explain "${section.heading}" simply.`,
           mode: "eli10",
           allowExternal: false,
         },
-      }),
+      });
+      return readAiStream(stream, (p) => setSimple(p.text));
+    },
     onSuccess: (r) => setSimple(r.answer),
     onError: (e: Error) => toast.error(e.message),
   });
@@ -548,9 +552,16 @@ function AskMyNotes({ noteId }: { noteId: string }) {
   const [question, setQuestion] = useState("");
   const [allowExternal, setAllowExternal] = useState(false);
   const [thread, setThread] = useState<{ q: string; a: string }[]>([]);
+  // The answer being written right now.
+  const [live, setLive] = useState<{ q: string; a: string } | null>(null);
 
   const run = useMutation({
-    mutationFn: (q: string) => ask({ data: { noteId, question: q, allowExternal, mode: "ask" } }),
+    mutationFn: async (q: string) => {
+      setLive({ q, a: "" });
+      const stream = await ask({ data: { noteId, question: q, allowExternal, mode: "ask" } });
+      return readAiStream(stream, (p) => setLive({ q, a: p.text }));
+    },
+    onSettled: () => setLive(null),
     onSuccess: (r, q) => {
       setThread((t) => [...t, { q, a: r.answer }]);
       setQuestion("");
@@ -607,6 +618,18 @@ function AskMyNotes({ noteId }: { noteId: string }) {
         </div>
       </div>
 
+      {live && (
+        <div className={`${glass} p-5`} aria-busy="true" aria-live="polite">
+          <p className="mb-2 text-sm font-medium text-primary">{live.q}</p>
+          {live.a ? (
+            <Md>{live.a}</Md>
+          ) : (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Reading your notes…
+            </p>
+          )}
+        </div>
+      )}
       {[...thread].reverse().map((t, i) => (
         <div key={i} className={`${glass} p-5`}>
           <p className="mb-2 text-sm font-medium text-primary">{t.q}</p>

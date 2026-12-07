@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
-import { generateObject, NoObjectGeneratedError } from "ai";
+import { NoObjectGeneratedError, streamObject } from "ai";
 import { z } from "zod";
-import { getAiModel } from "./ai-gateway.server";
+import { getStreamingModel } from "./ai-gateway.server";
+import { aiStream, collectObject } from "./ai-stream.server";
+import { partialCount, partialString, type ProgressPreview } from "./ai-stream";
 import { enforceAiQuota } from "./rate-limit.server";
 import { librarySnippet, SUSPECTS } from "./detective-misconceptions";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -110,6 +112,45 @@ function historyBlock(
     .join("\n");
 }
 
+function bullets(items: unknown): string {
+  return Array.isArray(items)
+    ? items
+        .filter((i): i is string => typeof i === "string" && i.trim().length > 0)
+        .map((i) => `- ${i}`)
+        .join("\n")
+    : "";
+}
+
+/** What the student sees while the detective opens the case. */
+function openPreview(partial: Record<string, unknown>): ProgressPreview {
+  return {
+    headline: partialString(partial.openingLine) || "Examining your answer…",
+    text: bullets(partial.evidence),
+    counts: [
+      { label: "clues", done: partialCount(partial.evidence) },
+      { label: "suspects", done: partialCount(partial.suspects) },
+      { label: "diagnostic questions", done: partialCount(partial.probes) },
+    ],
+  };
+}
+
+/** What the student sees while the detective works out the verdict. */
+function verdictPreview(partial: Record<string, unknown>): ProgressPreview {
+  const rootCause = partialString(partial.rootCause);
+  const misconception = partialString(partial.misconception);
+  return {
+    headline: rootCause ? `Prime suspect: ${rootCause}` : "Weighing the evidence…",
+    text: [misconception ? `**${misconception}**` : "", partialString(partial.explanation)]
+      .filter(Boolean)
+      .join("\n\n"),
+    counts: [
+      { label: "pieces of evidence", done: partialCount(partial.evidence) },
+      { label: "suspects ruled out", done: partialCount(partial.ruledOut) },
+      { label: "repair steps", done: partialCount(partial.repairPath) },
+    ],
+  };
+}
+
 const OpenInput = z.object({
   question: z.string().min(3).max(4000),
   studentAnswer: z.string().min(1).max(4000),
@@ -123,8 +164,8 @@ const OpenInput = z.object({
 export const openCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => OpenInput.parse(d))
-  .handler(async ({ data, context }): Promise<DetectiveCase> => {
-    const model = getAiModel();
+  .handler(async ({ data, context }) => {
+    const model = getStreamingModel();
     await enforceAiQuota("detective");
 
     const { data: past } = await context.supabase
@@ -162,57 +203,62 @@ ${data.studentAnswer}
 ${data.correctAnswer ? `Correct answer (for your eyes — do not simply reveal it):\n${data.correctAnswer}\n` : ""}Self-reported confidence: ${data.confidence}%
 Time taken: ${data.timeTakenSeconds} seconds`;
 
-    let report: OpenReport;
-    try {
-      const { object } = await generateObject({
-        model,
-        system,
-        prompt,
-        schema: OpenSchema,
-      });
-      report = object;
-    } catch (err) {
-      if (NoObjectGeneratedError.isInstance(err)) {
-        throw new Error(
-          "The detective couldn't open this case. Try rewording the question or answer.",
+    return aiStream<ProgressPreview, DetectiveCase>(async (emit) => {
+      let report: OpenReport;
+      try {
+        report = await collectObject(
+          streamObject({
+            model,
+            system,
+            prompt,
+            schema: OpenSchema,
+            onError: () => {},
+          }),
+          (partial) => emit(openPreview(partial)),
         );
+      } catch (err) {
+        if (NoObjectGeneratedError.isInstance(err)) {
+          throw new Error(
+            "The detective couldn't open this case. Try rewording the question or answer.",
+          );
+        }
+        throw err;
       }
-      throw err;
-    }
 
-    const probes = report.probes.slice(0, 3).map((p, i) => ({
-      ...p,
-      id: p.id?.trim() || `p${i + 1}`,
-      choices: p.choices.slice(0, 4),
-    }));
+      const probes = report.probes.slice(0, 3).map((p, i) => ({
+        ...p,
+        id: p.id?.trim() || `p${i + 1}`,
+        choices: p.choices.slice(0, 4),
+      }));
 
-    report.suspects = report.suspects.map((s) => ({
-      ...s,
-      confidence: toPercent(s.confidence),
-    }));
+      report.suspects = report.suspects.map((s) => ({
+        ...s,
+        confidence: toPercent(s.confidence),
+      }));
 
-    const caseNumber = `#${Math.floor(10_000 + Math.random() * 89_999)}`;
+      const caseNumber = `#${Math.floor(10_000 + Math.random() * 89_999)}`;
 
-    const { data: row, error } = await context.supabase
-      .from("detective_cases")
-      .insert({
-        user_id: context.userId,
-        case_number: caseNumber,
-        subject: data.subject || "General",
-        topic: report.topic?.slice(0, 120) ?? data.topic,
-        question: data.question,
-        student_answer: data.studentAnswer,
-        correct_answer: data.correctAnswer ?? "",
-        confidence: data.confidence,
-        time_taken_seconds: data.timeTakenSeconds,
-        status: "investigating",
-        report: { ...report, probes },
-        probes,
-      })
-      .select(SELECT)
-      .single();
-    if (error) throw new Error(error.message);
-    return row as DetectiveCase;
+      const { data: row, error } = await context.supabase
+        .from("detective_cases")
+        .insert({
+          user_id: context.userId,
+          case_number: caseNumber,
+          subject: data.subject || "General",
+          topic: report.topic?.slice(0, 120) ?? data.topic,
+          question: data.question,
+          student_answer: data.studentAnswer,
+          correct_answer: data.correctAnswer ?? "",
+          confidence: data.confidence,
+          time_taken_seconds: data.timeTakenSeconds,
+          status: "investigating",
+          report: { ...report, probes },
+          probes,
+        })
+        .select(SELECT)
+        .single();
+      if (error) throw new Error(error.message);
+      return row as DetectiveCase;
+    });
   });
 
 const ConcludeInput = z.object({
@@ -227,8 +273,8 @@ const ConcludeInput = z.object({
 export const concludeCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => ConcludeInput.parse(d))
-  .handler(async ({ data, context }): Promise<DetectiveCase> => {
-    const model = getAiModel();
+  .handler(async ({ data, context }) => {
+    const model = getStreamingModel();
     await enforceAiQuota("detective");
 
     const { data: current, error: readErr } = await context.supabase
@@ -314,45 +360,50 @@ ${suspects || "(none recorded)"}
 Diagnostic probe results:
 ${probeTranscript}`;
 
-    let verdict: Verdict;
-    try {
-      const { object } = await generateObject({
-        model,
-        system,
-        prompt,
-        schema: VerdictSchema,
-      });
-      verdict = object;
-    } catch (err) {
-      if (NoObjectGeneratedError.isInstance(err)) {
-        throw new Error("The detective couldn't close this case. Please try again.");
+    return aiStream<ProgressPreview, DetectiveCase>(async (emit) => {
+      let verdict: Verdict;
+      try {
+        verdict = await collectObject(
+          streamObject({
+            model,
+            system,
+            prompt,
+            schema: VerdictSchema,
+            onError: () => {},
+          }),
+          (partial) => emit(verdictPreview(partial)),
+        );
+      } catch (err) {
+        if (NoObjectGeneratedError.isInstance(err)) {
+          throw new Error("The detective couldn't close this case. Please try again.");
+        }
+        throw err;
       }
-      throw err;
-    }
 
-    const probes = kase.probes.map((p) => ({ ...p, answer: answerMap.get(p.id) ?? "" }));
+      const probes = kase.probes.map((p) => ({ ...p, answer: answerMap.get(p.id) ?? "" }));
 
-    const { data: row, error } = await context.supabase
-      .from("detective_cases")
-      .update({
-        status: "diagnosed",
-        root_cause: verdict.rootCause.slice(0, 300),
-        root_cause_confidence: toPercent(verdict.rootCauseConfidence),
-        misconception: verdict.misconception.slice(0, 500),
-        report: {
-          ...kase.report,
-          ...verdict,
-          rootCauseConfidence: toPercent(verdict.rootCauseConfidence),
-        },
-        probes,
-        repair_path: verdict.repairPath,
-        tags: verdict.tags.map((t) => t.toLowerCase().slice(0, 40)).slice(0, 6),
-      })
-      .eq("id", kase.id)
-      .select(SELECT)
-      .single();
-    if (error) throw new Error(error.message);
-    return row as DetectiveCase;
+      const { data: row, error } = await context.supabase
+        .from("detective_cases")
+        .update({
+          status: "diagnosed",
+          root_cause: verdict.rootCause.slice(0, 300),
+          root_cause_confidence: toPercent(verdict.rootCauseConfidence),
+          misconception: verdict.misconception.slice(0, 500),
+          report: {
+            ...kase.report,
+            ...verdict,
+            rootCauseConfidence: toPercent(verdict.rootCauseConfidence),
+          },
+          probes,
+          repair_path: verdict.repairPath,
+          tags: verdict.tags.map((t) => t.toLowerCase().slice(0, 40)).slice(0, 6),
+        })
+        .eq("id", kase.id)
+        .select(SELECT)
+        .single();
+      if (error) throw new Error(error.message);
+      return row as DetectiveCase;
+    });
   });
 
 export const listCases = createServerFn({ method: "GET" })
@@ -376,7 +427,7 @@ const ProgressInput = z.object({
 export const updateRepairProgress = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => ProgressInput.parse(d))
-  .handler(async ({ data, context }): Promise<DetectiveCase> => {
+  .handler(async ({ data, context }) => {
     const solved = data.totalSteps > 0 && data.completedSteps >= data.totalSteps;
     const { data: row, error } = await context.supabase
       .from("detective_cases")

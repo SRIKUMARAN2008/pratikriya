@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
-import { generateObject, NoObjectGeneratedError } from "ai";
+import { generateObject, NoObjectGeneratedError, streamObject } from "ai";
 import { z } from "zod";
-import { getAiModel } from "./ai-gateway.server";
+import { getAiModel, getStreamingModel } from "./ai-gateway.server";
+import { aiStream, collectObject } from "./ai-stream.server";
+import { partialCount, partialString, type ProgressPreview } from "./ai-stream";
 import { enforceAiQuota } from "./rate-limit.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
@@ -167,6 +169,28 @@ export type TeachMessage = {
   created_at: string;
 };
 
+/** What the browser sees while the student is writing a reply. */
+export type TeachTurnPreview = { reply: string };
+export type TeachTurnResult = {
+  session: TeachSession;
+  teacher: TeachMessage | null;
+  student: TeachMessage;
+};
+
+function reportPreview(partial: Record<string, unknown>): ProgressPreview {
+  const score = typeof partial.teachingScore === "number" ? partial.teachingScore : null;
+  return {
+    headline:
+      score === null ? "Reviewing your lesson…" : `Teaching score so far: ${Math.round(score)}`,
+    text: partialString(partial.letter),
+    counts: [
+      { label: "topics covered", done: partialCount(partial.topicsCovered) },
+      { label: "things learned", done: partialCount(partial.learnedToday) },
+      { label: "tips for next time", done: partialCount(partial.improvements) },
+    ],
+  };
+}
+
 const SESSION_COLS =
   "id, subject, chapter, personality, knowledge, emotion, notebook, topics, xp, corrections, status, report, created_at";
 const MESSAGE_COLS = "id, role, content, kind, emotion, knowledge, attachment_type, created_at";
@@ -300,69 +324,65 @@ const TurnInput = z.object({
 export const sendTeachTurn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => TurnInput.parse(d))
-  .handler(
-    async ({
-      data,
-      context,
-    }): Promise<{ session: TeachSession; teacher: TeachMessage | null; student: TeachMessage }> => {
-      const model = getAiModel();
-      await enforceAiQuota("teach");
-      if (!data.text.trim() && !data.imageDataUrl && data.request === "teach") {
-        throw new Error("Say something to your student first.");
-      }
+  .handler(async ({ data, context }) => {
+    const model = getStreamingModel();
+    await enforceAiQuota("teach");
+    if (!data.text.trim() && !data.imageDataUrl && data.request === "teach") {
+      throw new Error("Say something to your student first.");
+    }
 
-      const { data: session, error: sErr } = await context.supabase
-        .from("teach_sessions")
-        .select(SESSION_COLS)
-        .eq("id", data.sessionId)
-        .single();
-      if (sErr || !session) throw new Error(sErr?.message ?? "Session not found");
+    const { data: session, error: sErr } = await context.supabase
+      .from("teach_sessions")
+      .select(SESSION_COLS)
+      .eq("id", data.sessionId)
+      .single();
+    if (sErr || !session) throw new Error(sErr?.message ?? "Session not found");
 
-      const { data: history } = await context.supabase
+    const { data: history } = await context.supabase
+      .from("teach_messages")
+      .select("role, content, kind")
+      .eq("session_id", data.sessionId)
+      .order("created_at", { ascending: true })
+      .limit(60);
+
+    let teacherMsg: TeachMessage | null = null;
+    if (data.text.trim() || data.imageDataUrl) {
+      const { data: t, error: tErr } = await context.supabase
         .from("teach_messages")
-        .select("role, content, kind")
-        .eq("session_id", data.sessionId)
-        .order("created_at", { ascending: true })
-        .limit(60);
+        .insert({
+          session_id: data.sessionId,
+          user_id: context.userId,
+          role: "teacher",
+          content: data.text.trim(),
+          kind: data.request,
+          attachment_type: data.attachmentType ?? null,
+        })
+        .select(MESSAGE_COLS)
+        .single();
+      if (tErr) throw new Error(tErr.message);
+      teacherMsg = t as TeachMessage;
+    }
 
-      let teacherMsg: TeachMessage | null = null;
-      if (data.text.trim() || data.imageDataUrl) {
-        const { data: t, error: tErr } = await context.supabase
-          .from("teach_messages")
-          .insert({
-            session_id: data.sessionId,
-            user_id: context.userId,
-            role: "teacher",
-            content: data.text.trim(),
-            kind: data.request,
-            attachment_type: data.attachmentType ?? null,
-          })
-          .select(MESSAGE_COLS)
-          .single();
-        if (tErr) throw new Error(tErr.message);
-        teacherMsg = t as TeachMessage;
-      }
+    const personality = (session.personality as PersonalityKey) ?? "curious";
+    const persona = PERSONALITIES[personality] ?? PERSONALITIES.curious;
+    const notebook = { ...EMPTY_NOTEBOOK, ...((session.notebook as Notebook) ?? {}) };
 
-      const personality = (session.personality as PersonalityKey) ?? "curious";
-      const persona = PERSONALITIES[personality] ?? PERSONALITIES.curious;
-      const notebook = { ...EMPTY_NOTEBOOK, ...((session.notebook as Notebook) ?? {}) };
+    const requestLine =
+      data.request === "explain_back"
+        ? `The teacher asked you to explain the concept back to them. Set mode to "explain_back". Explain what you have learned so far in your own words, and deliberately include EXACTLY ONE small, believable conceptual mistake drawn from this misconception list: ${misconceptionsFor(
+            session.subject,
+          ).join(
+            "; ",
+          )}. Put that mistake (plainly described) in hiddenMistake. Never state the mistake is intentional. End by asking the teacher whether your explanation was right.`
+        : data.request === "practice" || data.request === "quiz"
+          ? `The teacher asked you to attempt an exam-style question on what you have been taught. Set mode to "practice". Write the question you chose and your attempt at solving it. If your knowledge is below 70, make one small realistic error and describe it in hiddenMistake; otherwise solve it correctly. Ask the teacher to check your work.`
+          : `Respond to the teaching above as this student would. Set mode to "question" (or "reaction" when you are mainly reacting). React honestly and briefly, then ask ONE meaningful follow-up question that probes deeper — never a generic question. If the explanation was vague, say you are still confused and ask for a different explanation, an analogy, or a drawing. If the teacher corrected something you got wrong, thank them, name the misconception in correctedMisconception, and never repeat that mistake again.`;
 
-      const requestLine =
-        data.request === "explain_back"
-          ? `The teacher asked you to explain the concept back to them. Set mode to "explain_back". Explain what you have learned so far in your own words, and deliberately include EXACTLY ONE small, believable conceptual mistake drawn from this misconception list: ${misconceptionsFor(
-              session.subject,
-            ).join(
-              "; ",
-            )}. Put that mistake (plainly described) in hiddenMistake. Never state the mistake is intentional. End by asking the teacher whether your explanation was right.`
-          : data.request === "practice" || data.request === "quiz"
-            ? `The teacher asked you to attempt an exam-style question on what you have been taught. Set mode to "practice". Write the question you chose and your attempt at solving it. If your knowledge is below 70, make one small realistic error and describe it in hiddenMistake; otherwise solve it correctly. Ask the teacher to check your work.`
-            : `Respond to the teaching above as this student would. Set mode to "question" (or "reaction" when you are mainly reacting). React honestly and briefly, then ask ONE meaningful follow-up question that probes deeper — never a generic question. If the explanation was vague, say you are still confused and ask for a different explanation, an analogy, or a drawing. If the teacher corrected something you got wrong, thank them, name the misconception in correctedMisconception, and never repeat that mistake again.`;
-
-      const system = `${persona.prompt}
+    const system = `${persona.prompt}
 
 You are the AI STUDENT in Pratikriya's Reverse Teacher Mode. The human is your TEACHER. You are learning ${session.subject}${
-        session.chapter ? ` — ${session.chapter}` : ""
-      }.
+      session.chapter ? ` — ${session.chapter}` : ""
+    }.
 
 Absolute rules:
 - Never behave like an AI assistant. Never lecture unless explicitly asked to explain back. You are a sincere human student.
@@ -375,41 +395,48 @@ Absolute rules:
 
 Your notebook so far: ${JSON.stringify(notebook).slice(0, 4000)}`;
 
-      const transcript = (history ?? [])
-        .slice(-24)
-        .map((m) => `${m.role === "teacher" ? "TEACHER" : "YOU"}: ${m.content}`)
-        .join("\n");
+    const transcript = (history ?? [])
+      .slice(-24)
+      .map((m) => `${m.role === "teacher" ? "TEACHER" : "YOU"}: ${m.content}`)
+      .join("\n");
 
-      const parts: Array<
-        { type: "text"; text: string } | { type: "image"; image: string; mediaType: string }
-      > = [
-        {
-          type: "text",
-          text: [
-            transcript ? `Conversation so far:\n${transcript}` : "",
-            data.text.trim() ? `TEACHER just said:\n${data.text.trim()}` : "",
-            data.imageDataUrl
-              ? `The teacher also shared a ${
-                  data.attachmentType === "drawing" ? "whiteboard drawing" : "picture"
-                }. Read it carefully (equations, circuits, graphs, labels) and ask a specific question about something in it, e.g. why a component is placed there or what happens if a part is removed.`
-              : "",
-            requestLine,
-          ]
-            .filter(Boolean)
-            .join("\n\n"),
-        },
-      ];
-      if (data.imageDataUrl) parts.push(toImagePart(data.imageDataUrl));
+    const parts: Array<
+      { type: "text"; text: string } | { type: "image"; image: string; mediaType: string }
+    > = [
+      {
+        type: "text",
+        text: [
+          transcript ? `Conversation so far:\n${transcript}` : "",
+          data.text.trim() ? `TEACHER just said:\n${data.text.trim()}` : "",
+          data.imageDataUrl
+            ? `The teacher also shared a ${
+                data.attachmentType === "drawing" ? "whiteboard drawing" : "picture"
+              }. Read it carefully (equations, circuits, graphs, labels) and ask a specific question about something in it, e.g. why a component is placed there or what happens if a part is removed.`
+            : "",
+          requestLine,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      },
+    ];
+    if (data.imageDataUrl) parts.push(toImagePart(data.imageDataUrl));
 
+    return aiStream<TeachTurnPreview, TeachTurnResult>(async (emit) => {
       let turn: TeachTurn;
       try {
-        const { object } = await generateObject({
-          model,
-          system,
-          schema: TurnSchema,
-          messages: [{ role: "user", content: parts }],
-        });
-        turn = object;
+        turn = await collectObject(
+          streamObject({
+            model,
+            system,
+            schema: TurnSchema,
+            messages: [{ role: "user", content: parts }],
+            onError: () => {},
+          }),
+          (partial) => {
+            const reply = partialString(partial.reply);
+            if (reply) emit({ reply });
+          },
+        );
       } catch (err) {
         if (NoObjectGeneratedError.isInstance(err)) {
           throw new Error("Your student got distracted. Try sending that again.");
@@ -471,16 +498,16 @@ Your notebook so far: ${JSON.stringify(notebook).slice(0, 4000)}`;
         teacher: teacherMsg,
         student: studentRow as TeachMessage,
       };
-    },
-  );
+    });
+  });
 
 /* ---------------- session report ---------------- */
 
 export const endTeachSession = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
-  .handler(async ({ data, context }): Promise<TeachSession> => {
-    const model = getAiModel();
+  .handler(async ({ data, context }) => {
+    const model = getStreamingModel();
     await enforceAiQuota("teach");
 
     const { data: session, error } = await context.supabase
@@ -502,48 +529,53 @@ export const endTeachSession = createServerFn({ method: "POST" })
       .join("\n")
       .slice(0, 60_000);
 
-    let report: TeachReport;
-    try {
-      const { object } = await generateObject({
-        model,
-        schema: ReportSchema,
-        system: `You are Pratikriya's teaching coach. You just watched a student (the human) teach an AI student ${session.subject}${
-          session.chapter ? ` — ${session.chapter}` : ""
-        }. Evaluate the HUMAN's teaching, honestly and kindly.
+    return aiStream<ProgressPreview, TeachSession>(async (emit) => {
+      let report: TeachReport;
+      try {
+        report = await collectObject(
+          streamObject({
+            model,
+            schema: ReportSchema,
+            onError: () => {},
+            system: `You are Pratikriya's teaching coach. You just watched a student (the human) teach an AI student ${session.subject}${
+              session.chapter ? ` — ${session.chapter}` : ""
+            }. Evaluate the HUMAN's teaching, honestly and kindly.
 All scores are 0-100 except examplesUsed and misconceptionsCorrected which are counts. aiUnderstanding is the AI student's final understanding (${session.knowledge}).
 badges: pick from "Concept Master", "Professor", "Excellent Explanation", "Patient Teacher", "Master Mentor", "Analogy Ace" — only those genuinely earned.
 letter: a short first-person note from the AI student titled in spirit "What I learned from my teacher today" (3-5 sentences, warm, professional).
 learnedToday: concrete things the AI student now understands. stillConfused: what remains unclear.`,
-        prompt: `AI student notebook: ${JSON.stringify(session.notebook).slice(0, 6000)}\n\nTranscript:\n${transcript}`,
-      });
-      report = object;
-    } catch (err) {
-      if (!NoObjectGeneratedError.isInstance(err)) throw err;
-      report = {
-        teachingScore: session.knowledge,
-        conceptClarity: session.knowledge,
-        communication: 70,
-        examplesUsed: 0,
-        misconceptionsCorrected: session.corrections,
-        aiUnderstanding: session.knowledge,
-        topicsCovered: session.topics ?? [],
-        weakAreas: [],
-        improvements: ["Teach a little longer next time so we can measure more."],
-        learnedToday: (session.notebook as Notebook)?.concepts ?? [],
-        stillConfused: (session.notebook as Notebook)?.stillConfused ?? [],
-        badges: [],
-        letter: "Thanks for teaching me today — I picked up a lot.",
-      };
-    }
+            prompt: `AI student notebook: ${JSON.stringify(session.notebook).slice(0, 6000)}\n\nTranscript:\n${transcript}`,
+          }),
+          (partial) => emit(reportPreview(partial)),
+        );
+      } catch (err) {
+        if (!NoObjectGeneratedError.isInstance(err)) throw err;
+        report = {
+          teachingScore: session.knowledge,
+          conceptClarity: session.knowledge,
+          communication: 70,
+          examplesUsed: 0,
+          misconceptionsCorrected: session.corrections,
+          aiUnderstanding: session.knowledge,
+          topicsCovered: session.topics ?? [],
+          weakAreas: [],
+          improvements: ["Teach a little longer next time so we can measure more."],
+          learnedToday: (session.notebook as Notebook)?.concepts ?? [],
+          stillConfused: (session.notebook as Notebook)?.stillConfused ?? [],
+          badges: [],
+          letter: "Thanks for teaching me today — I picked up a lot.",
+        };
+      }
 
-    const { data: updated, error: upErr } = await context.supabase
-      .from("teach_sessions")
-      .update({ status: "completed", report })
-      .eq("id", data.sessionId)
-      .select(SESSION_COLS)
-      .single();
-    if (upErr) throw new Error(upErr.message);
-    return updated as unknown as TeachSession;
+      const { data: updated, error: upErr } = await context.supabase
+        .from("teach_sessions")
+        .update({ status: "completed", report })
+        .eq("id", data.sessionId)
+        .select(SESSION_COLS)
+        .single();
+      if (upErr) throw new Error(upErr.message);
+      return updated as unknown as TeachSession;
+    });
   });
 
 /* ---------------- library ---------------- */
