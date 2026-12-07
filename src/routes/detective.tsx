@@ -30,6 +30,7 @@ import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/hooks/use-auth";
 import { MermaidDiagram } from "@/components/mermaid-diagram";
+import { Markdown } from "@/components/markdown";
 import { SUBJECTS } from "@/lib/detective-misconceptions";
 import {
   openCase,
@@ -39,6 +40,7 @@ import {
   deleteCase,
   type DetectiveCase,
 } from "@/lib/detective.functions";
+import { friendlyError } from "@/lib/friendly-error";
 
 export const Route = createFileRoute("/detective")({
   component: DetectivePage,
@@ -132,7 +134,7 @@ function DetectivePage() {
       startedAt.current = null;
       toast.success(`Case ${row.case_number} opened`);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   const concludeMutation = useMutation({
@@ -149,7 +151,7 @@ function DetectivePage() {
       );
       toast.success("Root cause found");
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   const progressMutation = useMutation({
@@ -611,9 +613,9 @@ function InvestigationBoard({
                   <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                     What actually happened
                   </h4>
-                  <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">
+                  <Markdown breaks prose className="mt-1 text-sm">
                     {r.explanation}
-                  </p>
+                  </Markdown>
                 </div>
               )}
 

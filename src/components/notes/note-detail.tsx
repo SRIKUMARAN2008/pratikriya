@@ -34,6 +34,7 @@ import {
   type NoteCard,
   type SavedNote,
 } from "@/lib/notes.functions";
+import { friendlyError } from "@/lib/friendly-error";
 
 const glass = "rounded-2xl border border-border/60 bg-card/70 backdrop-blur-xl shadow-sm";
 
@@ -260,7 +261,7 @@ function SmartNoteSection({
         },
       }),
     onSuccess: (r) => setSimple(r.answer),
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   return (
@@ -334,7 +335,7 @@ function FlashcardDeck({ noteId }: { noteId: string }) {
       setFlipped(false);
       setIndex((i) => i + 1);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   if (isLoading) return <Empty label="Loading your deck…" />;
@@ -552,7 +553,7 @@ function AskMyNotes({ noteId }: { noteId: string }) {
       setThread((t) => [...t, { q, a: r.answer }]);
       setQuestion("");
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   const suggestions = [

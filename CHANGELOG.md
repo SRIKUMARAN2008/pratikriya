@@ -15,8 +15,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed to render; they are now repaired (`src/lib/mermaid-sanitize.ts`)
   and retried, with a quieter fallback if they still can't be drawn.
 
+- Students saw raw provider errors such as "Failed after 3 attempts. Last
+  error: AI_APICallError: Service Unavailable". Every error message now goes
+  through `src/lib/friendly-error.ts`, which explains it in plain words.
+- "Listen" read markdown and LaTeX symbols aloud on the server voice; both
+  voices now use the same cleanup (`src/lib/speech-text.ts`), which also reads
+  simple maths in words.
+- "Listen" used the browser voice whenever the primary AI backend had no
+  speech API, even when a configured fallback (OpenAI) had one.
+
 ### Added
 
+- AI failover: when several AI keys are configured, a provider that is down,
+  overloaded, rate limited or out of credits is skipped and the next one
+  answers. Failed providers cool down for 1 minute (10 for billing or key
+  errors).
+- Exam feedback, Detective explanations and the Reverse Teacher's student
+  replies render as Markdown with maths instead of raw text.
+- Long display equations scroll inside their own box on phones.
 - Equations in tutor answers, follow-ups and notes render with KaTeX
   (`src/components/markdown.tsx`); the tutor now writes maths in LaTeX.
 

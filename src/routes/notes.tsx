@@ -33,6 +33,7 @@ import {
 } from "@/lib/notes.functions";
 import { NoteDetail } from "@/components/notes/note-detail";
 import { extractOfficeText, isLegacyOffice, officeKind } from "@/lib/office-text";
+import { friendlyError } from "@/lib/friendly-error";
 
 export const Route = createFileRoute("/notes")({
   component: NotesPage,
@@ -165,7 +166,7 @@ function NotesPage() {
       setPastedText("");
       setSelectedId(note.id);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   const del = useMutation({
@@ -175,7 +176,7 @@ function NotesPage() {
       qc.invalidateQueries({ queryKey: ["note-cards"] });
       if (selectedId === id) setSelectedId(null);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(friendlyError(e)),
   });
 
   useEffect(() => {

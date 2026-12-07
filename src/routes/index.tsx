@@ -72,6 +72,7 @@ const TOOL_BLURBS: Record<(typeof TOOLS)[number]["to"], string> = {
 };
 import { BrandMark } from "@/components/brand-mark";
 import HeroScrollAnimation from "@/components/ui/hero-scroll-animation";
+import { friendlyError } from "@/lib/friendly-error";
 
 export const Route = createFileRoute("/")({
   component: Home,
@@ -729,9 +730,10 @@ function Home() {
                 role="alert"
                 className="rounded-2xl border border-destructive/30 bg-destructive/5 p-5 text-sm text-destructive"
               >
-                {mutation.error instanceof Error && mutation.error.message
-                  ? mutation.error.message
-                  : "Something went wrong reaching Pratikriya. Please try again in a moment."}
+                {friendlyError(
+                  mutation.error,
+                  "Something went wrong reaching Pratikriya. Please try again in a moment.",
+                )}
               </div>
             )}
             {mutation.isPending && (
@@ -906,7 +908,7 @@ function AnswerCard({
       });
       setDeeperMd(markdown);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't fetch a deeper explanation.");
+      toast.error(friendlyError(err, "Couldn't fetch a deeper explanation."));
     } finally {
       setDeepenLoading(false);
     }

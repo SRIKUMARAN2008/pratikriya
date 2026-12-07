@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { AuthSwitch, type AuthMode } from "@/components/ui/auth-switch";
 import { toast } from "sonner";
 import { isSupabaseConfigured } from "@/lib/supabase-env";
+import { friendlyError } from "@/lib/friendly-error";
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
@@ -76,7 +77,7 @@ function AuthPage() {
       toast.success("If that email has an account, a reset link is on its way.");
       setView("form");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't send the reset email");
+      toast.error(friendlyError(err, "Couldn't send the reset email"));
     } finally {
       setLoading(false);
     }
@@ -91,7 +92,7 @@ function AuthPage() {
       toast.success("Password updated. You're signed in.");
       navigate({ to: "/" });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't update your password");
+      toast.error(friendlyError(err, "Couldn't update your password"));
     } finally {
       setLoading(false);
     }
@@ -114,7 +115,7 @@ function AuthPage() {
         if (error) throw error;
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Something went wrong");
+      toast.error(friendlyError(err, "Something went wrong"));
     } finally {
       setLoading(false);
     }
@@ -150,10 +151,10 @@ function AuthPage() {
           provider: "google",
           options: { redirectTo: `${window.location.origin}/auth` },
         });
-        if (error) toast.error(error.message);
+        if (error) toast.error(friendlyError(error));
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Google sign-in failed");
+      toast.error(friendlyError(err, "Google sign-in failed"));
     } finally {
       setGoogleLoading(false);
     }

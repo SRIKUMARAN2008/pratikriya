@@ -1,5 +1,6 @@
 import { AppHeader } from "@/components/app-header";
 import { BrandMark } from "@/components/brand-mark";
+import { Markdown } from "@/components/markdown";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -39,6 +40,7 @@ import {
 } from "@/lib/exam.functions";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
+import { friendlyError } from "@/lib/friendly-error";
 
 export const Route = createFileRoute("/exam")({
   component: ExamPage,
@@ -99,7 +101,7 @@ function ExamPage() {
       setAttempt(null);
       setStage("quiz");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Couldn't open exam.");
+      toast.error(friendlyError(e, "Couldn't open exam."));
     }
   };
 
@@ -110,7 +112,7 @@ function ExamPage() {
       queryClient.invalidateQueries({ queryKey: ["exams"] });
       queryClient.invalidateQueries({ queryKey: ["exam-attempts"] });
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Delete failed.");
+      toast.error(friendlyError(e, "Delete failed."));
     }
   };
 
@@ -208,7 +210,7 @@ function ExamPage() {
                     setAttempt(null);
                     setStage("quiz");
                   } catch (e) {
-                    toast.error(e instanceof Error ? e.message : "Couldn't build a new quiz.");
+                    toast.error(friendlyError(e, "Couldn't build a new quiz."));
                   }
                 }}
                 onRetake={() => setStage("submit")}
@@ -450,7 +452,7 @@ function SetupCard({
         count,
       });
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Something went wrong."),
+    onError: (e) => toast.error(friendlyError(e, "Something went wrong.")),
   });
 
   const handleFile = async (f: File | null | undefined) => {
@@ -718,7 +720,7 @@ function SubmitCard({
         answerFileDataUrl: file?.dataUrl,
       });
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Grading failed."),
+    onError: (e) => toast.error(friendlyError(e, "Grading failed.")),
   });
 
   const handleFile = async (f: File | null | undefined) => {
@@ -871,9 +873,13 @@ function ResultsCard({
           </div>
         </div>
 
-        <p className="mt-5 rounded-2xl bg-primary/5 p-4 text-sm leading-relaxed text-foreground">
+        <Markdown
+          breaks
+          prose
+          className="mt-5 rounded-2xl bg-primary/5 p-4 text-sm text-foreground"
+        >
           {attempt.feedback}
-        </p>
+        </Markdown>
       </div>
 
       <div className="grid gap-4 md:grid-cols-3">
@@ -930,7 +936,9 @@ function ResultsCard({
                     {p.studentAnswer}
                   </p>
                 )}
-                <p className="mt-2 text-sm">{p.feedback}</p>
+                <Markdown breaks prose className="mt-2 text-sm">
+                  {p.feedback}
+                </Markdown>
               </li>
             );
           })}
