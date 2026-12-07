@@ -207,7 +207,7 @@ const StartInput = z.object({
 
 export const startTeachSession = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => StartInput.parse(d))
+  .validator((d: unknown) => StartInput.parse(d))
   .handler(async ({ data, context }): Promise<{ session: TeachSession; opening: TeachMessage }> => {
     const model = getAiModel();
     await enforceAiQuota("teach");
@@ -299,7 +299,7 @@ const TurnInput = z.object({
 
 export const sendTeachTurn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => TurnInput.parse(d))
+  .validator((d: unknown) => TurnInput.parse(d))
   .handler(
     async ({
       data,
@@ -478,7 +478,7 @@ Your notebook so far: ${JSON.stringify(notebook).slice(0, 4000)}`;
 
 export const endTeachSession = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }): Promise<TeachSession> => {
     const model = getAiModel();
     await enforceAiQuota("teach");
@@ -562,7 +562,7 @@ export const listTeachSessions = createServerFn({ method: "GET" })
 
 export const getTeachSession = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
   .handler(
     async ({ data, context }): Promise<{ session: TeachSession; messages: TeachMessage[] }> => {
       const { data: session, error } = await context.supabase
@@ -587,7 +587,7 @@ export const getTeachSession = createServerFn({ method: "POST" })
 
 export const deleteTeachSession = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ sessionId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase
       .from("teach_sessions")

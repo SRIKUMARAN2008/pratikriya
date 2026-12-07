@@ -122,7 +122,7 @@ const OpenInput = z.object({
 
 export const openCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => OpenInput.parse(d))
+  .validator((d: unknown) => OpenInput.parse(d))
   .handler(async ({ data, context }): Promise<DetectiveCase> => {
     const model = getAiModel();
     await enforceAiQuota("detective");
@@ -226,7 +226,7 @@ const ConcludeInput = z.object({
 
 export const concludeCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => ConcludeInput.parse(d))
+  .validator((d: unknown) => ConcludeInput.parse(d))
   .handler(async ({ data, context }): Promise<DetectiveCase> => {
     const model = getAiModel();
     await enforceAiQuota("detective");
@@ -375,7 +375,7 @@ const ProgressInput = z.object({
 
 export const updateRepairProgress = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => ProgressInput.parse(d))
+  .validator((d: unknown) => ProgressInput.parse(d))
   .handler(async ({ data, context }): Promise<DetectiveCase> => {
     const solved = data.totalSteps > 0 && data.completedSteps >= data.totalSteps;
     const { data: row, error } = await context.supabase
@@ -393,7 +393,7 @@ export const updateRepairProgress = createServerFn({ method: "POST" })
 
 export const deleteCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ caseId: z.string().uuid() }).parse(d))
+  .validator((d: unknown) => z.object({ caseId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("detective_cases").delete().eq("id", data.caseId);
     if (error) throw new Error(error.message);

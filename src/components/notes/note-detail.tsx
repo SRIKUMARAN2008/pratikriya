@@ -414,8 +414,10 @@ function FlashcardDeck({ noteId }: { noteId: string }) {
 
 /* ---------- MCQs ---------- */
 
+const NO_MCQS: NonNullable<SavedNote["pack"]>["mcqs"] = [];
+
 function McqPractice({ note }: { note: SavedNote }) {
-  const all = note.pack?.mcqs ?? [];
+  const all = note.pack?.mcqs ?? NO_MCQS;
   const [limit, setLimit] = useState<number>(10);
   const [difficulty, setDifficulty] = useState<string>("all");
   const [answers, setAnswers] = useState<Record<number, number>>({});

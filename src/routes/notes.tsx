@@ -33,6 +33,7 @@ import {
 } from "@/lib/notes.functions";
 import { NoteDetail } from "@/components/notes/note-detail";
 import { extractOfficeText, isLegacyOffice, officeKind } from "@/lib/office-text";
+import { fileToDataUrl } from "@/lib/file-to-data-url";
 
 export const Route = createFileRoute("/notes")({
   component: NotesPage,
@@ -78,11 +79,8 @@ const STEPS = [
 type PendingFile = { id: string; file: File; preview?: string };
 
 function readAsDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const fr = new FileReader();
-    fr.onload = () => resolve(String(fr.result));
-    fr.onerror = () => reject(new Error(`Couldn't read ${file.name}`));
-    fr.readAsDataURL(file);
+  return fileToDataUrl(file).catch(() => {
+    throw new Error(`Couldn't read ${file.name}`);
   });
 }
 
