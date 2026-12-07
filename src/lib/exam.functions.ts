@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
-import { generateObject, NoObjectGeneratedError } from "ai";
+import { NoObjectGeneratedError, streamObject } from "ai";
 import { z } from "zod";
-import { AiNotConfiguredError, getAiModel, isAiConfigured, withAiModel } from "./ai-gateway.server";
+import { AiNotConfiguredError, getStreamingModel, isAiConfigured } from "./ai-gateway.server";
+import { aiStream, collectObject } from "./ai-stream.server";
+import { partialCount, partialString, type ProgressPreview } from "./ai-stream";
 import { enforceAiQuota } from "./rate-limit.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
@@ -106,11 +108,61 @@ const GenerateInput = z.object({
   focusTopics: z.array(z.string().max(80)).max(20).optional().default([]),
 });
 
+function numbered(items: unknown, field: string): string {
+  if (!Array.isArray(items)) return "";
+  return items
+    .map((item, i) => {
+      const text =
+        item && typeof item === "object"
+          ? partialString((item as Record<string, unknown>)[field])
+          : "";
+      return text ? `${i + 1}. ${text}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** What the student sees while the quiz is being written. */
+function examPreview(partial: Record<string, unknown>, count: number): ProgressPreview {
+  const title = partialString(partial.title);
+  return {
+    headline: title ? `Writing "${title}"…` : "Reading your material…",
+    text: numbered(partial.questions, "prompt"),
+    counts: [
+      { label: "questions", done: partialCount(partial.questions), target: count },
+      { label: "answers in the key", done: partialCount(partial.answerKey), target: count },
+    ],
+  };
+}
+
+/** What the student sees while their answers are graded. */
+function gradePreview(partial: Record<string, unknown>, count: number): ProgressPreview {
+  const graded = Array.isArray(partial.perQuestion) ? partial.perQuestion : [];
+  const lines = graded
+    .map((g, i) => {
+      if (!g || typeof g !== "object") return "";
+      const r = g as Record<string, unknown>;
+      const marks =
+        typeof r.awarded === "number" && typeof r.outOf === "number"
+          ? ` — ${r.awarded}/${r.outOf}`
+          : "";
+      const feedback = partialString(r.feedback);
+      return feedback ? `${i + 1}.${marks} ${feedback}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+  return {
+    headline: "Grading your answers…",
+    text: [lines, partialString(partial.feedback)].filter(Boolean).join("\n\n"),
+    counts: [{ label: "questions graded", done: partialCount(partial.perQuestion), target: count }],
+  };
+}
+
 export const generateExam = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => GenerateInput.parse(d))
   .handler(async ({ data, context }) => {
-    const model = getAiModel();
+    const model = getStreamingModel();
     await enforceAiQuota("exam");
     if (!data.fileDataUrl && !data.sourceText) {
       throw new Error("Provide a document or pasted source text.");
@@ -142,58 +194,63 @@ Strict rules:
     > = [{ type: "text", text: userText }];
     if (data.fileDataUrl) parts.push(toFilePart(data.fileDataUrl));
 
-    let generated: z.infer<typeof GenerateSchema>;
-    try {
-      const { object } = await generateObject({
-        model,
-        system,
-        messages: [{ role: "user", content: parts }],
-        schema: GenerateSchema,
-      });
-      generated = object;
-    } catch (err) {
-      if (NoObjectGeneratedError.isInstance(err)) {
-        throw new Error(
-          "Couldn't build a quiz from that source. Try a clearer file or paste text.",
+    return aiStream<ProgressPreview, SavedExam>(async (emit) => {
+      let generated: z.infer<typeof GenerateSchema>;
+      try {
+        generated = await collectObject(
+          streamObject({
+            model,
+            system,
+            messages: [{ role: "user", content: parts }],
+            schema: GenerateSchema,
+            onError: () => {},
+          }),
+          (partial) => emit(examPreview(partial, data.count)),
         );
+      } catch (err) {
+        if (NoObjectGeneratedError.isInstance(err)) {
+          throw new Error(
+            "Couldn't build a quiz from that source. Try a clearer file or paste text.",
+          );
+        }
+        throw err;
       }
-      throw err;
-    }
 
-    // Ensure ids are unique + present
-    const seen = new Set<string>();
-    const questions = generated.questions.map((q, i) => {
-      let id = q.id?.trim() || `q${i + 1}`;
-      while (seen.has(id)) id = `${id}_${i}`;
-      seen.add(id);
-      return { ...q, id };
-    });
-    const keyById = new Map(generated.answerKey.map((k) => [k.id, k]));
-    const answerKey = questions.map((q, i) => {
-      const k = keyById.get(q.id) ?? generated.answerKey[i];
-      return {
-        id: q.id,
-        expected: k?.expected ?? "",
-        rubric: k?.rubric ?? "",
-      };
-    });
+      // Ensure ids are unique + present
+      const seen = new Set<string>();
+      const questions = generated.questions.map((q, i) => {
+        let id = q.id?.trim() || `q${i + 1}`;
+        while (seen.has(id)) id = `${id}_${i}`;
+        seen.add(id);
+        return { ...q, id };
+      });
+      const keyById = new Map(generated.answerKey.map((k) => [k.id, k]));
+      const answerKey = questions.map((q, i) => {
+        const k = keyById.get(q.id) ?? generated.answerKey[i];
+        return {
+          id: q.id,
+          expected: k?.expected ?? "",
+          rubric: k?.rubric ?? "",
+        };
+      });
 
-    const { data: row, error } = await context.supabase
-      .from("exams")
-      .insert({
-        user_id: context.userId,
-        title: generated.title.slice(0, 200),
-        source_name: data.sourceName ?? null,
-        difficulty: data.difficulty,
-        question_count: questions.length,
-        questions,
-        answer_key: answerKey,
-        topics: generated.topics.slice(0, 20),
-      })
-      .select("id, title, source_name, difficulty, question_count, questions, topics, created_at")
-      .single();
-    if (error) throw new Error(error.message);
-    return row as SavedExam;
+      const { data: row, error } = await context.supabase
+        .from("exams")
+        .insert({
+          user_id: context.userId,
+          title: generated.title.slice(0, 200),
+          source_name: data.sourceName ?? null,
+          difficulty: data.difficulty,
+          question_count: questions.length,
+          questions,
+          answer_key: answerKey,
+          topics: generated.topics.slice(0, 20),
+        })
+        .select("id, title, source_name, difficulty, question_count, questions, topics, created_at")
+        .single();
+      if (error) throw new Error(error.message);
+      return row as SavedExam;
+    });
   });
 
 export const listExams = createServerFn({ method: "GET" })
@@ -298,57 +355,61 @@ Return a strict grading JSON matching the schema.`;
     > = [{ type: "text", text: promptText }];
     if (data.answerFileDataUrl) parts.push(toFilePart(data.answerFileDataUrl));
 
-    let evaluation: ExamEvaluation;
-    try {
-      const { object } = await withAiModel("smart", (model, abortSignal) =>
-        generateObject({
-          model,
-          abortSignal,
-          system,
-          messages: [{ role: "user", content: parts }],
-          schema: EvaluationSchema,
-          temperature: 0.2,
-        }),
-      );
-      evaluation = object;
-    } catch (err) {
-      if (NoObjectGeneratedError.isInstance(err)) {
-        throw new Error("Couldn't read the answers clearly. Try a sharper image or paste as text.");
+    return aiStream<ProgressPreview, SavedAttempt>(async (emit) => {
+      let evaluation: ExamEvaluation;
+      try {
+        evaluation = await collectObject(
+          streamObject({
+            model: getStreamingModel("smart"),
+            system,
+            messages: [{ role: "user", content: parts }],
+            schema: EvaluationSchema,
+            temperature: 0.2,
+            onError: () => {},
+          }),
+          (partial) => emit(gradePreview(partial, questions.length)),
+        );
+      } catch (err) {
+        if (NoObjectGeneratedError.isInstance(err)) {
+          throw new Error(
+            "Couldn't read the answers clearly. Try a sharper image or paste as text.",
+          );
+        }
+        throw err;
       }
-      throw err;
-    }
 
-    // Clamp and normalize
-    const perQuestion = evaluation.perQuestion.map((p) => {
-      const q = questions.find((x) => x.id === p.id);
-      const outOf = q?.marks ?? p.outOf ?? 1;
-      const awarded = Math.max(0, Math.min(outOf, p.awarded));
-      return { ...p, outOf, awarded };
+      // Clamp and normalize
+      const perQuestion = evaluation.perQuestion.map((p) => {
+        const q = questions.find((x) => x.id === p.id);
+        const outOf = q?.marks ?? p.outOf ?? 1;
+        const awarded = Math.max(0, Math.min(outOf, p.awarded));
+        return { ...p, outOf, awarded };
+      });
+      const earned = perQuestion.reduce((s, p) => s + p.awarded, 0);
+      const accuracy = totalMarks > 0 ? Math.round((earned / totalMarks) * 1000) / 10 : 0;
+      const score = Math.round((earned / (totalMarks || 1)) * 100) / 10; // out of 10
+
+      const { data: attempt, error: attemptErr } = await context.supabase
+        .from("exam_attempts")
+        .insert({
+          exam_id: data.examId,
+          user_id: context.userId,
+          score,
+          accuracy,
+          per_question: perQuestion,
+          strengths: evaluation.strengths.slice(0, 8),
+          mistakes: evaluation.mistakes.slice(0, 10),
+          missing_concepts: evaluation.missingConcepts.slice(0, 10),
+          feedback: evaluation.feedback,
+          revise_topics: evaluation.reviseTopics.slice(0, 12),
+        })
+        .select(
+          "id, exam_id, score, accuracy, per_question, strengths, mistakes, missing_concepts, feedback, revise_topics, created_at",
+        )
+        .single();
+      if (attemptErr) throw new Error(attemptErr.message);
+      return attempt as SavedAttempt;
     });
-    const earned = perQuestion.reduce((s, p) => s + p.awarded, 0);
-    const accuracy = totalMarks > 0 ? Math.round((earned / totalMarks) * 1000) / 10 : 0;
-    const score = Math.round((earned / (totalMarks || 1)) * 100) / 10; // out of 10
-
-    const { data: attempt, error: attemptErr } = await context.supabase
-      .from("exam_attempts")
-      .insert({
-        exam_id: data.examId,
-        user_id: context.userId,
-        score,
-        accuracy,
-        per_question: perQuestion,
-        strengths: evaluation.strengths.slice(0, 8),
-        mistakes: evaluation.mistakes.slice(0, 10),
-        missing_concepts: evaluation.missingConcepts.slice(0, 10),
-        feedback: evaluation.feedback,
-        revise_topics: evaluation.reviseTopics.slice(0, 12),
-      })
-      .select(
-        "id, exam_id, score, accuracy, per_question, strengths, mistakes, missing_concepts, feedback, revise_topics, created_at",
-      )
-      .single();
-    if (attemptErr) throw new Error(attemptErr.message);
-    return attempt as SavedAttempt;
   });
 
 export const listAttempts = createServerFn({ method: "GET" })

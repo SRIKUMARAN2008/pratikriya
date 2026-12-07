@@ -16,7 +16,6 @@ import {
   Flame,
   Brain,
   X,
-  CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -34,6 +33,8 @@ import {
 import { NoteDetail } from "@/components/notes/note-detail";
 import { extractOfficeText, isLegacyOffice, officeKind } from "@/lib/office-text";
 import { fileToDataUrl } from "@/lib/file-to-data-url";
+import { readAiStream, type ProgressPreview } from "@/lib/ai-stream";
+import { AiProgress } from "@/components/ai-progress";
 
 export const Route = createFileRoute("/notes")({
   component: NotesPage,
@@ -69,13 +70,6 @@ const MAX_TEXT_CHARS = 120_000;
 
 const isTextFile = (f: File) => f.type.startsWith("text/") || /\.(txt|md)$/i.test(f.name);
 
-const STEPS = [
-  "Extracting text and equations",
-  "Understanding concepts",
-  "Creating learning material",
-  "Generating revision tools",
-];
-
 type PendingFile = { id: string; file: File; preview?: string };
 
 function readAsDataUrl(file: File) {
@@ -98,7 +92,8 @@ function NotesPage() {
   const [depth, setDepth] = useState<"beginner" | "intermediate" | "advanced">("intermediate");
   const [mcqCount, setMcqCount] = useState(15);
   const [dragging, setDragging] = useState(false);
-  const [step, setStep] = useState(0);
+  // Live progress of the study pack being written.
+  const [packPreview, setPackPreview] = useState<ProgressPreview | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -144,7 +139,7 @@ function NotesPage() {
       if (!payload.length && !combined.trim()) {
         throw new Error("Those files didn't contain any readable text.");
       }
-      return analyze({
+      const stream = await analyze({
         data: {
           files: payload,
           pastedText: combined || undefined,
@@ -154,7 +149,9 @@ function NotesPage() {
           mcqCount,
         },
       });
+      return readAiStream(stream, setPackPreview);
     },
+    onSettled: () => setPackPreview(null),
     onSuccess: (note) => {
       toast.success("Your learning pack is ready");
       qc.invalidateQueries({ queryKey: ["study-notes"] });
@@ -175,15 +172,6 @@ function NotesPage() {
     },
     onError: (e: Error) => toast.error(e.message),
   });
-
-  useEffect(() => {
-    if (!run.isPending) {
-      setStep(0);
-      return;
-    }
-    const t = setInterval(() => setStep((s) => Math.min(STEPS.length - 1, s + 1)), 6000);
-    return () => clearInterval(t);
-  }, [run.isPending]);
 
   // Free image previews only when the page unmounts (removing a file frees its own).
   const filesRef = useRef(files);
@@ -404,33 +392,11 @@ function NotesPage() {
               </div>
 
               {run.isPending && (
-                <div
-                  className="mt-5 rounded-2xl border border-primary/30 bg-primary/5 p-5"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <p className="mb-3 flex items-center gap-2 font-medium">
-                    <Loader2 className="h-4 w-4 animate-spin" /> Analyzing your notes…
-                  </p>
-                  <ol className="space-y-2 text-sm">
-                    {STEPS.map((s, i) => (
-                      <li
-                        key={s}
-                        className={`flex items-center gap-2 ${i <= step ? "text-foreground" : "text-muted-foreground/60"}`}
-                      >
-                        {i < step ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                        ) : i === step ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <span className="h-4 w-4 rounded-full border border-current" />
-                        )}
-                        Step {i + 1}: {s}
-                      </li>
-                    ))}
-                  </ol>
-                  <Progress className="mt-4 h-1.5" value={((step + 1) / STEPS.length) * 100} />
-                </div>
+                <AiProgress
+                  className="mt-5"
+                  preview={packPreview}
+                  waiting="Uploading and reading your material…"
+                />
               )}
             </section>
 

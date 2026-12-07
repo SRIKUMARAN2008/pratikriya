@@ -47,6 +47,8 @@ import {
   PatternPanel,
 } from "@/components/detective/detective-sections";
 import { confidenceVerdict, glass } from "@/components/detective/detective-utils";
+import { readAiStream, type ProgressPreview } from "@/lib/ai-stream";
+import { AiProgress } from "@/components/ai-progress";
 
 export const Route = createFileRoute("/detective")({
   component: DetectivePage,
@@ -104,9 +106,13 @@ function DetectivePage() {
     setProbeAnswers({});
   }, [activeId]);
 
+  // Live progress while the detective is writing.
+  const [openPreview, setOpenPreview] = useState<ProgressPreview | null>(null);
+  const [verdictPreview, setVerdictPreview] = useState<ProgressPreview | null>(null);
+
   const openMutation = useMutation({
-    mutationFn: () =>
-      runOpen({
+    mutationFn: async () => {
+      const stream = await runOpen({
         data: {
           question: question.trim(),
           studentAnswer: studentAnswer.trim(),
@@ -117,7 +123,10 @@ function DetectivePage() {
             ? Math.min(86_400, Math.round((Date.now() - startedAt.current) / 1000))
             : 0,
         },
-      }),
+      });
+      return readAiStream(stream, setOpenPreview);
+    },
+    onSettled: () => setOpenPreview(null),
     onSuccess: (row: DetectiveCase) => {
       qc.setQueryData<DetectiveCase[]>(["detective-cases"], (old) => [row, ...(old ?? [])]);
       setActiveId(row.id);
@@ -131,13 +140,16 @@ function DetectivePage() {
   });
 
   const concludeMutation = useMutation({
-    mutationFn: (id: string) =>
-      runConclude({
+    mutationFn: async (id: string) => {
+      const stream = await runConclude({
         data: {
           caseId: id,
           probeAnswers: Object.entries(probeAnswers).map(([pid, answer]) => ({ id: pid, answer })),
         },
-      }),
+      });
+      return readAiStream(stream, setVerdictPreview);
+    },
+    onSettled: () => setVerdictPreview(null),
     onSuccess: (row: DetectiveCase) => {
       qc.setQueryData<DetectiveCase[]>(["detective-cases"], (old) =>
         (old ?? []).map((c) => (c.id === row.id ? row : c)),
@@ -360,6 +372,15 @@ function DetectivePage() {
 
           {/* CENTER/RIGHT — investigation board */}
           <div className="space-y-6">
+            {openMutation.isPending && (
+              <AiProgress preview={openPreview} waiting="Opening the case file…" />
+            )}
+            {concludeMutation.isPending && (
+              <AiProgress
+                preview={verdictPreview}
+                waiting="The detective is reviewing your answers…"
+              />
+            )}
             {!activeCase ? (
               <EmptyBoard stats={stats} achievements={achievements} />
             ) : (

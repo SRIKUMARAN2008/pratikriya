@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Teach, Detective, Exam and Notes now stream too. Their AI server functions
+  return a `RawStream` of progress (`src/lib/ai-stream.server.ts`), read in the
+  browser by `readAiStream`:
+  - Teach: your message appears at once and the student's reply types into its
+    bubble; the session report shows its score and letter as they are written.
+  - Detective: opening a case shows clues, suspects and probes as they are
+    found; the verdict shows the prime suspect and explanation as it forms.
+  - Exam: quiz writing shows each question as it is written (n of N); grading
+    shows marks and feedback question by question.
+  - Notes: building a pack shows real progress (topics, sections, flashcards,
+    MCQs) instead of a timed step list; "Ask my notes" and "Explain like I'm
+    10" stream their answers.
+- `getStreamingModel("smart")` tries `AI_MODEL_SMART` first for streamed calls
+  and falls back to the default model if the provider refuses it.
 - Ask answers now stream: `POST /api/ask` sends the answer as it is written
   (newline-delimited JSON), so the summary and explanation appear within a
   second or two instead of after the whole answer. Older deploys without the

@@ -282,6 +282,45 @@ export async function withAiModel<T>(
   return task(withBackupBackends(provider(backend.model), backend));
 }
 
+/**
+ * The model for a streamed call. For the "smart" tier (when AI_MODEL_SMART is
+ * set) the stronger model is tried first; if the provider rejects it, rate
+ * limits it or is overloaded before anything streams, the call moves to the
+ * default model and its backups. There is no time limit here: a streamed answer
+ * shows progress from the first words, so a slower model is not a blank wait.
+ */
+export function getStreamingModel(tier: "fast" | "smart" = "fast") {
+  const fallback = getAiModel();
+  const backend = resolveBackend();
+  const smart = tier === "smart" ? smartModelName() : null;
+  const skipUntil = smart ? unavailableSmartModels.get(smart) : undefined;
+  if (!backend || !smart || smart === backend.model || (skipUntil && skipUntil > Date.now())) {
+    return fallback;
+  }
+
+  async function run<T>(first: () => PromiseLike<T>, next: () => PromiseLike<T>): Promise<T> {
+    try {
+      return await first();
+    } catch (error) {
+      const { fallBack, markUnavailable } = shouldFallBack(error, false);
+      if (!fallBack) throw error;
+      if (markUnavailable && smart) {
+        unavailableSmartModels.set(smart, Date.now() + UNAVAILABLE_TTL_MS);
+      }
+      console.warn(`[ai] smart model "${smart}" failed, falling back to "${backend?.model}"`);
+      return next();
+    }
+  }
+
+  return wrapLanguageModel({
+    model: providerFor(backend)(smart),
+    middleware: {
+      wrapGenerate: ({ doGenerate, params }) => run(doGenerate, () => fallback.doGenerate(params)),
+      wrapStream: ({ doStream, params }) => run(doStream, () => fallback.doStream(params)),
+    },
+  });
+}
+
 /** Speech endpoint for the "Listen" feature, or null when the backend can't speak. */
 export function getSpeechBackend(): Backend["speech"] {
   const backend = resolveBackend();

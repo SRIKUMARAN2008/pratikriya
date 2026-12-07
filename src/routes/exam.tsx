@@ -49,6 +49,8 @@ import {
   SetupCard,
   SubmitCard,
 } from "@/components/exam/exam-sections";
+import { readAiStream, type AiStream, type ProgressPreview } from "@/lib/ai-stream";
+import { AiProgress } from "@/components/ai-progress";
 
 export const Route = createFileRoute("/exam")({
   component: ExamPage,
@@ -90,6 +92,22 @@ function ExamPage() {
   const [stage, setStage] = useState<Stage>("setup");
   const [activeExam, setActiveExam] = useState<SavedExam | null>(null);
   const [attempt, setAttempt] = useState<SavedAttempt | null>(null);
+  // Live progress of the quiz or grading being written right now.
+  const [live, setLive] = useState<{ waiting: string; preview: ProgressPreview | null } | null>(
+    null,
+  );
+
+  async function streamed<R>(
+    waiting: string,
+    start: () => Promise<AiStream<ProgressPreview, R>>,
+  ): Promise<R> {
+    setLive({ waiting, preview: null });
+    try {
+      return await readAiStream(await start(), (preview) => setLive({ waiting, preview }));
+    } finally {
+      setLive(null);
+    }
+  }
 
   const examsQuery = useQuery({
     queryKey: ["exams"],
@@ -167,10 +185,13 @@ function ExamPage() {
 
         <div className="mt-8 grid gap-8 lg:grid-cols-[1.15fr_1fr]">
           <div>
+            {live && <AiProgress className="mb-6" preview={live.preview} waiting={live.waiting} />}
             {stage === "setup" && (
               <SetupCard
                 onGenerate={async (input) => {
-                  const ex = await generateFn({ data: input });
+                  const ex = await streamed("Reading your material…", () =>
+                    generateFn({ data: input }),
+                  );
                   queryClient.invalidateQueries({ queryKey: ["exams"] });
                   setActiveExam(ex);
                   setStage("quiz");
@@ -189,7 +210,9 @@ function ExamPage() {
                 exam={activeExam}
                 onBack={() => setStage("quiz")}
                 onEvaluate={async (input) => {
-                  const res = await evaluateFn({ data: { examId: activeExam.id, ...input } });
+                  const res = await streamed("Reading your answers…", () =>
+                    evaluateFn({ data: { examId: activeExam.id, ...input } }),
+                  );
                   setAttempt(res);
                   setStage("results");
                   queryClient.invalidateQueries({ queryKey: ["exam-attempts"] });
@@ -204,15 +227,17 @@ function ExamPage() {
                   const weak = [...attempt.revise_topics, ...attempt.missing_concepts].slice(0, 6);
                   toast.info("Building a focused quiz on your weak topics…");
                   try {
-                    const ex = await generateFn({
-                      data: {
-                        sourceText: `Focus a new practice quiz on these weak areas from a prior exam titled "${activeExam.title}":\n- ${weak.join("\n- ")}\n\nUse general knowledge to write clean questions on these specific topics.`,
-                        sourceName: `Practice: ${activeExam.title}`,
-                        difficulty: "medium",
-                        count: Math.min(activeExam.question_count, 8),
-                        focusTopics: weak,
-                      },
-                    });
+                    const ex = await streamed("Writing a quiz on your weak topics…", () =>
+                      generateFn({
+                        data: {
+                          sourceText: `Focus a new practice quiz on these weak areas from a prior exam titled "${activeExam.title}":\n- ${weak.join("\n- ")}\n\nUse general knowledge to write clean questions on these specific topics.`,
+                          sourceName: `Practice: ${activeExam.title}`,
+                          difficulty: "medium",
+                          count: Math.min(activeExam.question_count, 8),
+                          focusTopics: weak,
+                        },
+                      }),
+                    );
                     queryClient.invalidateQueries({ queryKey: ["exams"] });
                     setActiveExam(ex);
                     setAttempt(null);
