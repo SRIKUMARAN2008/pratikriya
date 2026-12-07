@@ -31,6 +31,17 @@ import { VitePWA } from "vite-plugin-pwa";
   alias("SUPABASE_PUBLISHABLE_KEY", "VITE_SUPABASE_PUBLISHABLE_KEY");
 }
 
+// vite-plugin-pwa writes sw.js into Vite's top-level build.outDir ("dist"), but Nitro
+// serves client files from its own folder, so outside Lovable the service worker was
+// never published (404 on /sw.js). Point it at the folder each Nitro preset serves.
+// Lovable's own build serves "dist" already, so it is left alone.
+const pwaOutDir = (() => {
+  const preset = process.env.NITRO_PRESET ?? process.env.SERVER_PRESET;
+  if (preset === "vercel" || process.env.VERCEL === "1") return ".vercel/output/static";
+  if (preset === "node-server" || preset === "node") return ".output/public";
+  return undefined;
+})();
+
 export default defineConfig({
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
@@ -43,6 +54,7 @@ export default defineConfig({
         registerType: "autoUpdate",
         injectRegister: null,
         filename: "sw.js",
+        ...(pwaOutDir ? { outDir: pwaOutDir } : {}),
         devOptions: { enabled: false },
         includeAssets: ["favicon.png", "apple-touch-icon.png"],
         manifest: {
